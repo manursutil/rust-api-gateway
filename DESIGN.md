@@ -1,0 +1,17 @@
+# Design
+
+## What this project is
+A small API gateway in Rust. It checks who is calling, limits how many requests
+each client can make, and forwards each request to a healthy copy of the right
+backend. The main backend is a library API for books, members and loans.
+
+## What it won't do
+- No user accounts or sign-up. Clients identify themselves with an API key or a JWT, chosen per route. API keys are listed in the config file.
+- No web interface, apart from a Grafana dashboard.
+- No streaming at first. Request bodies are read into memory, up to a size limit.
+- No retries for POST, so a loan is never sent twice.
+
+## Open questions
+- When a book is deleted, what happens to its old, returned loans?
+- If Redis is down, should the limiter let everything through or reject everything?
+- Bad keys are rejected before the rate limiter. How do we slow down someone guessing keys?
