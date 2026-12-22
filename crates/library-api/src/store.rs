@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Mutex};
 
-use jiff::Zoned;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::loan::Loan;
@@ -111,7 +111,7 @@ impl Library {
 
     /// Loans a book to a member, returning the new loan.
     /// Fails if the book is on loan or the member has reached the limit.
-    pub fn loan(&self, book_id: i64, member_id: i64) -> Result<Loan, LibraryError> {
+    pub fn loan(&self, book_id: i64, member_id: i64, now_date: Date) -> Result<Loan, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         if !state.members.contains_key(&member_id) {
@@ -140,7 +140,7 @@ impl Library {
             id,
             book_id,
             member_id,
-            lent_date: Zoned::now().date(),
+            lent_date: now_date,
             returned_on: None,
         };
         state.loans.insert(id, loan.clone());
@@ -149,7 +149,7 @@ impl Library {
     }
 
     /// Closes a loan by its id, returning the closed loan.
-    pub fn return_loan(&self, loan_id: i64) -> Result<Loan, LibraryError> {
+    pub fn return_loan(&self, loan_id: i64, now_date: Date) -> Result<Loan, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         let loan = state
@@ -161,7 +161,7 @@ impl Library {
             return Err(LibraryError::LoanAlreadyReturned(loan_id));
         }
 
-        loan.returned_on = Some(Zoned::now().date());
+        loan.returned_on = Some(now_date);
         Ok(loan.clone())
     }
 
@@ -235,6 +235,17 @@ impl Library {
             .unwrap()
             .members
             .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn overdue_loans(&self, today: Date) -> Vec<Loan> {
+        self.state
+            .lock()
+            .unwrap()
+            .loans
+            .values()
+            .filter(|loan| loan.is_overdue(today))
             .cloned()
             .collect()
     }
@@ -426,7 +437,8 @@ mod tests {
     fn loans_a_book() {
         let (library, member_id) = init_library_with_member();
 
-        let loan = library.loan(1, member_id).unwrap();
+        let date: Date = "2027-01-01".parse().unwrap();
+        let loan = library.loan(1, member_id, date).unwrap();
 
         assert_eq!(loan.book_id, 1);
         assert_eq!(loan.member_id, member_id);
@@ -437,10 +449,11 @@ mod tests {
     #[test]
     fn cannot_loan_a_book_twice() {
         let (library, member_id) = init_library_with_member();
-        library.loan(1, member_id).unwrap();
+        let date: Date = "2027-01-01".parse().unwrap();
+        library.loan(1, member_id, date).unwrap();
 
         assert!(matches!(
-            library.loan(1, member_id),
+            library.loan(1, member_id, date),
             Err(LibraryError::BookAlreadyLoaned(1))
         ));
     }
@@ -448,13 +461,14 @@ mod tests {
     #[test]
     fn loan_rejects_missing_book_or_member() {
         let (library, member_id) = init_library_with_member();
+        let date: Date = "2027-01-01".parse().unwrap();
 
         assert!(matches!(
-            library.loan(999, member_id),
+            library.loan(999, member_id, date),
             Err(LibraryError::BookNotFound(999))
         ));
         assert!(matches!(
-            library.loan(1, 999),
+            library.loan(1, 999, date),
             Err(LibraryError::MemberNotFound(999))
         ));
     }
@@ -462,32 +476,36 @@ mod tests {
     #[test]
     fn returns_a_book() {
         let (library, member_id) = init_library_with_member();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
         // Book 3 gets loan 1, so mixing up the ids would fail.
-        let loan = library.loan(3, member_id).unwrap();
+        let loan = library.loan(3, member_id, loan_date).unwrap();
 
-        let returned = library.return_loan(loan.id).unwrap();
+        let return_date: Date = "2027-01-10".parse().unwrap();
+        let returned = library.return_loan(loan.id, return_date).unwrap();
 
         assert_eq!(returned.id, loan.id);
         assert_eq!(returned.book_id, 3);
         assert!(!returned.is_open());
         assert!(library.loans_of(member_id).unwrap().is_empty());
         // It can be lent again.
-        assert!(library.loan(3, member_id).is_ok());
+        assert!(library.loan(3, member_id, loan_date).is_ok());
     }
 
     #[test]
     fn return_rejects_missing_or_closed_loan() {
         let (library, member_id) = init_library_with_member();
+        let return_date: Date = "2027-01-10".parse().unwrap();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
 
         assert!(matches!(
-            library.return_loan(999),
+            library.return_loan(999, return_date),
             Err(LibraryError::LoanNotFound(999))
         ));
 
-        let loan = library.loan(1, member_id).unwrap();
-        library.return_loan(loan.id).unwrap();
+        let loan = library.loan(1, member_id, loan_date).unwrap();
+        library.return_loan(loan.id, return_date).unwrap();
         assert!(matches!(
-            library.return_loan(loan.id),
+            library.return_loan(loan.id, return_date),
             Err(LibraryError::LoanAlreadyReturned(id)) if id == loan.id
         ));
     }
@@ -496,9 +514,10 @@ mod tests {
     fn lists_only_the_loans_of_a_member() {
         let (library, ana) = init_library_with_member();
         let luis = add_member(&library, "Luis", "luis@example.com").unwrap();
-        library.loan(1, ana).unwrap();
-        library.loan(2, luis).unwrap();
-        library.loan(3, ana).unwrap();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
+        library.loan(1, ana, loan_date).unwrap();
+        library.loan(2, luis, loan_date).unwrap();
+        library.loan(3, ana, loan_date).unwrap();
 
         assert_eq!(sorted_ids(&library.loans_of(ana).unwrap()), [1, 3]);
         assert_eq!(sorted_ids(&library.loans_of(luis).unwrap()), [2]);
@@ -515,7 +534,8 @@ mod tests {
     #[test]
     fn cannot_delete_a_loaned_book() {
         let (library, member_id) = init_library_with_member();
-        library.loan(1, member_id).unwrap();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
+        library.loan(1, member_id, loan_date).unwrap();
 
         assert!(matches!(
             library.delete_book(1),
@@ -527,14 +547,16 @@ mod tests {
     #[test]
     fn cannot_delete_a_member_with_loans() {
         let (library, member_id) = init_library_with_member();
-        let loan = library.loan(1, member_id).unwrap();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
+        let loan = library.loan(1, member_id, loan_date).unwrap();
 
         assert!(matches!(
             library.delete_member(member_id),
             Err(LibraryError::MemberHasLoans(id)) if id == member_id
         ));
 
-        library.return_loan(loan.id).unwrap();
+        let return_date: Date = "2027-01-10".parse().unwrap();
+        library.return_loan(loan.id, return_date).unwrap();
         assert!(library.delete_member(member_id).is_ok());
     }
 
@@ -542,18 +564,20 @@ mod tests {
     fn limits_open_loans_per_member() {
         let (library, member_id) = init_library_with_member();
         let fourth = library.add_book(book_draft()).unwrap();
-        let first = library.loan(1, member_id).unwrap();
-        library.loan(2, member_id).unwrap();
-        library.loan(3, member_id).unwrap();
+        let loan_date: Date = "2027-01-01".parse().unwrap();
+        let first = library.loan(1, member_id, loan_date).unwrap();
+        library.loan(2, member_id, loan_date).unwrap();
+        library.loan(3, member_id, loan_date).unwrap();
 
         assert!(matches!(
-            library.loan(fourth, member_id),
+            library.loan(fourth, member_id, loan_date),
             Err(LibraryError::LoanLimitReached(id)) if id == member_id
         ));
 
+        let return_date: Date = "2027-01-10".parse().unwrap();
         // Returned loans don't count.
-        library.return_loan(first.id).unwrap();
-        assert!(library.loan(fourth, member_id).is_ok());
+        library.return_loan(first.id, return_date).unwrap();
+        assert!(library.loan(fourth, member_id, return_date).is_ok());
     }
 
     // MEMBERS

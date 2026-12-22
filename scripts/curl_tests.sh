@@ -123,9 +123,11 @@ check "duplicate, with spaces"  409 POST /members '{"email":" ana@example.com ",
 check "add second member"       201 POST /members "$luis"
 check "get second member"       200 GET  /members/2
 
+# delete member
+check "delete member"           200 DELETE /members/2
+
 # methods with no route yet
 check "list members"            405 GET    /members
-check "delete member"           405 DELETE /members/1
 
 # loans
 check "borrow a book"           201 POST /loans '{"book_id":2,"member_id":1}'

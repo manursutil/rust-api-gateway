@@ -18,4 +18,6 @@ backend. The main backend is a library API for books, members and loans.
 
 ## Decisions
 
-** One error shape.** Every error response is a JSON like `{ "error": "no book with id 7"}`, including errors axum raises itself (bad JSON body, non-numeric id). Clients then need only one wat to read errors.
+**One error shape.** Every error response is a JSON like `{ "error": "no book with id 7"}`, including errors axum raises itself (bad JSON body, non-numeric id). Clients then need only one wat to read errors.
+
+**Overdue loan.** An overdue loan is one that has surpassed the 15 day limit.

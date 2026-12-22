@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use jiff::Zoned;
 use library_api::{
     Book, BookDraft, BookPatch, Library, LibraryError, Loan, LoanRequest, Member, MemberDraft,
 };
@@ -99,7 +100,7 @@ async fn main() {
             get(get_book_by_id).patch(update_book).delete(delete_book),
         )
         .route("/members", post(add_member))
-        .route("/members/{id}", get(get_member_by_id))
+        .route("/members/{id}", get(get_member_by_id).delete(delete_member))
         .route("/members/{id}/loans", get(get_member_loans))
         .route("/loans", post(loan_book))
         .route("/loans/{id}/return", post(return_loan))
@@ -185,11 +186,18 @@ async fn get_member_by_id(
     Ok(Json(member))
 }
 
+async fn delete_member(
+    State(library): State<Arc<Library>>,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Member>, ApiError> {
+    Ok(Json(library.delete_member(id)?))
+}
+
 async fn loan_book(
     State(library): State<Arc<Library>>,
     ApiJson(request): ApiJson<LoanRequest>,
 ) -> Result<(StatusCode, Json<Loan>), ApiError> {
-    let loan = library.loan(request.book_id, request.member_id)?;
+    let loan = library.loan(request.book_id, request.member_id, Zoned::now().date())?;
     Ok((StatusCode::CREATED, Json(loan)))
 }
 
@@ -197,7 +205,7 @@ async fn return_loan(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Loan>, ApiError> {
-    Ok(Json(library.return_loan(id)?))
+    Ok(Json(library.return_loan(id, Zoned::now().date())?))
 }
 
 /// The books a member currently has on loan.
