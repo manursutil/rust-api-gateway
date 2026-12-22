@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -17,9 +17,9 @@ const MAX_LOANS_PER_MEMBER: usize = 3;
 /// The library's data, also used as its JSON representation.
 #[derive(Debug, Serialize, Deserialize)]
 struct LibraryState {
-    books: HashMap<i64, Book>,
-    members: HashMap<i64, Member>,
-    loans: HashMap<i64, Loan>,
+    books: BTreeMap<i64, Book>,
+    members: BTreeMap<i64, Member>,
+    loans: BTreeMap<i64, Loan>,
     next_book_id: i64,
     next_member_id: i64,
     next_loan_id: i64,
@@ -28,9 +28,9 @@ struct LibraryState {
 impl Default for LibraryState {
     fn default() -> Self {
         Self {
-            books: HashMap::new(),
-            members: HashMap::new(),
-            loans: HashMap::new(),
+            books: BTreeMap::new(),
+            members: BTreeMap::new(),
+            loans: BTreeMap::new(),
             next_book_id: 1,
             next_member_id: 1,
             next_loan_id: 1,
@@ -289,11 +289,9 @@ mod tests {
         library
     }
 
-    /// Sorted ids, since `HashMap` order is random.
-    fn sorted_ids(books: &[Book]) -> Vec<i64> {
-        let mut ids: Vec<i64> = books.iter().map(|b| b.id).collect();
-        ids.sort();
-        ids
+    /// Get the ids of the book BTreeMap
+    fn map_ids(books: &[Book]) -> Vec<i64> {
+        books.iter().map(|b| b.id).collect()
     }
 
     /// Tries to add a member. Returns the `Result` so error cases can use it too.
@@ -352,7 +350,7 @@ mod tests {
 
     #[test]
     fn lists_all_books() {
-        assert_eq!(sorted_ids(&init_library().get_all_books()), [1, 2, 3]);
+        assert_eq!(map_ids(&init_library().get_all_books()), [1, 2, 3]);
     }
 
     #[test]
@@ -417,7 +415,7 @@ mod tests {
 
         assert_eq!(deleted.id, 1);
         assert!(library.get_book(1).is_none());
-        assert_eq!(sorted_ids(&library.get_all_books()), [2, 3]);
+        assert_eq!(map_ids(&library.get_all_books()), [2, 3]);
     }
 
     #[test]
@@ -443,7 +441,7 @@ mod tests {
         assert_eq!(loan.book_id, 1);
         assert_eq!(loan.member_id, member_id);
         assert!(loan.is_open());
-        assert_eq!(sorted_ids(&library.loans_of(member_id).unwrap()), [1]);
+        assert_eq!(map_ids(&library.loans_of(member_id).unwrap()), [1]);
     }
 
     #[test]
@@ -519,8 +517,8 @@ mod tests {
         library.loan(2, luis, loan_date).unwrap();
         library.loan(3, ana, loan_date).unwrap();
 
-        assert_eq!(sorted_ids(&library.loans_of(ana).unwrap()), [1, 3]);
-        assert_eq!(sorted_ids(&library.loans_of(luis).unwrap()), [2]);
+        assert_eq!(map_ids(&library.loans_of(ana).unwrap()), [1, 3]);
+        assert_eq!(map_ids(&library.loans_of(luis).unwrap()), [2]);
     }
 
     #[test]

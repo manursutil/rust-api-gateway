@@ -1,7 +1,7 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-const LOAN_DAYS: i32 = 15;
+const LOAN_DAYS: i32 = 15; // day 15 does NOT count as overdue
 
 /// A book lent to a member. Kept after the return as history.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
