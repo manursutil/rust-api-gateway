@@ -6,7 +6,7 @@ use axum::{
         FromRequest, FromRequestParts, Path, State,
         rejection::{JsonRejection, PathRejection},
     },
-    http::StatusCode,
+    http::{Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -87,6 +87,8 @@ async fn main() {
             "/books/{id}",
             get(get_book_by_id).patch(update_book).delete(delete_book),
         )
+        .fallback(fallback)
+        .method_not_allowed_fallback(method_not_allowed)
         .with_state(library);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
@@ -94,6 +96,20 @@ async fn main() {
         .unwrap();
 
     axum::serve(listener, app).await.unwrap();
+}
+
+async fn fallback(uri: Uri) -> ApiError {
+    ApiError {
+        status: StatusCode::NOT_FOUND,
+        message: format!("No route for {}", uri.path()),
+    }
+}
+
+async fn method_not_allowed(method: Method, uri: Uri) -> ApiError {
+    ApiError {
+        status: StatusCode::METHOD_NOT_ALLOWED,
+        message: format!("Method {method} not allowed for {}", uri.path()),
+    }
 }
 
 async fn health() -> Json<Value> {

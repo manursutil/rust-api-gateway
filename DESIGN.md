@@ -15,3 +15,7 @@ backend. The main backend is a library API for books, members and loans.
 - When a book is deleted, what happens to its old, returned loans?
 - If Redis is down, should the limiter let everything through or reject everything?
 - Bad keys are rejected before the rate limiter. How do we slow down someone guessing keys?
+
+## Decisions
+
+** One error shape.** Every error response is a JSON like `{ "error": "no book with id 7"}`, including errors axum raises itself (bad JSON body, non-numeric id). Clients then need only one wat to read errors.
