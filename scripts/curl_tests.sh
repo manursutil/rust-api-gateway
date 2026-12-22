@@ -30,8 +30,8 @@ check() {
   fi
 }
 
-dune='{"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
-emma='{"title":"Emma","author":"Jane Austen","language":"English","page_count":474,"publisher":"penguin","genre":"romance"}'
+dune='{"isbn":9780441172719,"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+emma='{"isbn":9780141439587,"title":"Emma","author":"Jane Austen","language":"English","page_count":474,"publisher":"penguin","genre":"romance"}'
 
 # Start the API with cargo run
 
@@ -69,11 +69,17 @@ check "missing book"     404 GET  /books/9999
 check "non-numeric id"   400 GET  /books/abc
 
 # invalid payloads
-check "invalid genre"    422 POST /books '{"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"cooking"}'
-check "empty title"      422 POST /books '{"title":"  ","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
-check "zero pages"       422 POST /books '{"title":"Dune","author":"Frank Herbert","language":"English","page_count":0,"publisher":"hachette","genre":"science-fiction"}'
-check "missing author"   422 POST /books '{"title":"Dune","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
-check "malformed JSON"   400 POST /books '{"title":'
+check "invalid genre"    422 POST /books '{"isbn":9780441172719,"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"cooking"}'
+check "empty title"      422 POST /books '{"isbn":9780441172719,"title":"  ","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+check "zero pages"       422 POST /books '{"isbn":9780441172719,"title":"Dune","author":"Frank Herbert","language":"English","page_count":0,"publisher":"hachette","genre":"science-fiction"}'
+check "missing author"   422 POST /books '{"isbn":9780441172719,"title":"Dune","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+check "malformed JSON"   400 POST /books '{"isbn":'
+
+# invalid ISBNs
+check "missing isbn"     422 POST /books '{"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+check "bad check digit"  422 POST /books '{"isbn":9780441172718,"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+check "isbn too short"   422 POST /books '{"isbn":978044117271,"title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
+check "isbn as string"   422 POST /books '{"isbn":"9780441172719","title":"Dune","author":"Frank Herbert","language":"English","page_count":412,"publisher":"hachette","genre":"science-fiction"}'
 
 check "add second book"  201 POST /books "$emma"
 check "list all books"   200 GET  /books
@@ -92,6 +98,34 @@ check "delete a book"         200 DELETE /books/1
 check "deleted book is gone"  404 GET    /books/1
 check "delete it again"       404 DELETE /books/1
 check "list remaining books"  200 GET    /books
+
+# members
+ana='{"email":"ana@example.com","name":"Ana"}'
+luis='{"email":"luis@example.com","name":"Luis"}'
+
+check "add a member"            201 POST /members "$ana"
+check "get member back"         200 GET  /members/1
+check "missing member"          404 GET  /members/9999
+check "non-numeric member id"   400 GET  /members/abc
+
+# invalid member payloads
+check "empty email"             422 POST /members '{"email":"  ","name":"Ana"}'
+check "empty name"              422 POST /members '{"email":"new@example.com","name":""}'
+check "missing email"           422 POST /members '{"name":"Ana"}'
+check "missing name"            422 POST /members '{"email":"new@example.com"}'
+check "malformed member JSON"   400 POST /members '{"email":'
+
+# duplicate emails
+check "duplicate email"         409 POST /members "$ana"
+check "duplicate, other case"   409 POST /members '{"email":"ANA@Example.com","name":"Other Ana"}'
+check "duplicate, with spaces"  409 POST /members '{"email":" ana@example.com ","name":"Other Ana"}'
+
+check "add second member"       201 POST /members "$luis"
+check "get second member"       200 GET  /members/2
+
+# methods with no route yet
+check "list members"            405 GET    /members
+check "delete member"           405 DELETE /members/1
 
 echo
 echo "$pass passed, $fail failed"

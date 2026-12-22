@@ -8,9 +8,9 @@ use axum::{
     },
     http::{Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
-use library_api::{Book, BookDraft, BookPatch, Library, LibraryError};
+use library_api::{Book, BookDraft, BookPatch, Library, LibraryError, Member, MemberDraft};
 use serde_json::{Value, json};
 
 struct ApiError {
@@ -27,10 +27,18 @@ impl IntoResponse for ApiError {
 impl From<LibraryError> for ApiError {
     fn from(value: LibraryError) -> Self {
         let status = match &value {
-            LibraryError::BookNotFound(_) => StatusCode::NOT_FOUND,
+            LibraryError::BookNotFound(_) | LibraryError::MemberNotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
+            LibraryError::BookAlreadyLoaned(_)
+            | LibraryError::BookNotLoaned(_)
+            | LibraryError::MemberHasLoans(_)
+            | LibraryError::EmailAlreadyUsed(_) => StatusCode::CONFLICT,
             LibraryError::InvalidGenre(_)
             | LibraryError::EmptyField(_)
-            | LibraryError::InvalidPageCount => StatusCode::UNPROCESSABLE_ENTITY,
+            | LibraryError::InvalidPageCount
+            | LibraryError::InvalidIsbn(_)
+            | LibraryError::TitleTooLong => StatusCode::UNPROCESSABLE_ENTITY,
             LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {
@@ -87,6 +95,8 @@ async fn main() {
             "/books/{id}",
             get(get_book_by_id).patch(update_book).delete(delete_book),
         )
+        .route("/members", post(add_member))
+        .route("/members/{id}", get(get_member_by_id))
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(library);
@@ -120,7 +130,7 @@ async fn add_book(
     State(library): State<Arc<Library>>,
     ApiJson(draft): ApiJson<BookDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let id = library.add(draft)?;
+    let id = library.add_book(draft)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -128,12 +138,12 @@ async fn get_book_by_id(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
-    let book = library.get(id).ok_or(LibraryError::BookNotFound(id))?;
+    let book = library.get_book(id).ok_or(LibraryError::BookNotFound(id))?;
     Ok(Json(book))
 }
 
 async fn get_all_books(State(library): State<Arc<Library>>) -> Json<Vec<Book>> {
-    Json(library.get_all())
+    Json(library.get_all_books())
 }
 
 async fn update_book(
@@ -141,12 +151,30 @@ async fn update_book(
     ApiPath(id): ApiPath<i64>,
     ApiJson(patch): ApiJson<BookPatch>,
 ) -> Result<Json<Book>, ApiError> {
-    Ok(Json(library.update(id, patch)?))
+    Ok(Json(library.update_book(id, patch)?))
 }
 
 async fn delete_book(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
-    Ok(Json(library.delete(id)?))
+    Ok(Json(library.delete_book(id)?))
+}
+
+async fn add_member(
+    State(library): State<Arc<Library>>,
+    ApiJson(draft): ApiJson<MemberDraft>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let id = library.add_member(draft)?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+async fn get_member_by_id(
+    State(library): State<Arc<Library>>,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Member>, ApiError> {
+    let member = library
+        .get_member(id)
+        .ok_or(LibraryError::MemberNotFound(id))?;
+    Ok(Json(member))
 }
