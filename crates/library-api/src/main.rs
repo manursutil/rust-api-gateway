@@ -2,12 +2,71 @@ use std::{env::VarError, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{
+        FromRequest, FromRequestParts, Path, State,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use library_api::{Book, BookDraft, BookPatch, Library, LibraryError};
 use serde_json::{Value, json};
+
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+impl From<LibraryError> for ApiError {
+    fn from(value: LibraryError) -> Self {
+        let status = match &value {
+            LibraryError::BookNotFound(_) => StatusCode::NOT_FOUND,
+            LibraryError::InvalidGenre(_)
+            | LibraryError::EmptyField(_)
+            | LibraryError::InvalidPageCount => StatusCode::UNPROCESSABLE_ENTITY,
+            LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self {
+            status,
+            message: value.to_string(),
+        }
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        Self {
+            status: rejection.status(),
+            message: rejection.body_text(),
+        }
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self {
+            status: rejection.status(),
+            message: rejection.body_text(),
+        }
+    }
+}
+
+/// Like `Json`, but rejects with an `ApiError`.
+#[derive(FromRequest)]
+#[from_request(via(Json), rejection(ApiError))]
+struct ApiJson<T>(T);
+
+/// Like `Path`, but rejects with an `ApiError`.
+#[derive(FromRequestParts)]
+#[from_request(via(Path), rejection(ApiError))]
+struct ApiPath<T>(T);
 
 #[tokio::main]
 async fn main() {
@@ -43,25 +102,18 @@ async fn health() -> Json<Value> {
 
 async fn add_book(
     State(library): State<Arc<Library>>,
-    Json(draft): Json<BookDraft>,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    match library.add(draft) {
-        Ok(id) => Ok((StatusCode::CREATED, Json(json!({ "id": id })))),
-        Err(e) => {
-            let status = match e {
-                LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                _ => StatusCode::UNPROCESSABLE_ENTITY,
-            };
-            Err((status, Json(json!({ "error": e.to_string() }))))
-        }
-    }
+    ApiJson(draft): ApiJson<BookDraft>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let id = library.add(draft)?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
 async fn get_book_by_id(
     State(library): State<Arc<Library>>,
-    Path(id): Path<i64>,
-) -> Result<Json<Book>, StatusCode> {
-    library.get(id).map(Json).ok_or(StatusCode::NOT_FOUND)
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Book>, ApiError> {
+    let book = library.get(id).ok_or(LibraryError::BookNotFound(id))?;
+    Ok(Json(book))
 }
 
 async fn get_all_books(State(library): State<Arc<Library>>) -> Json<Vec<Book>> {
@@ -70,33 +122,15 @@ async fn get_all_books(State(library): State<Arc<Library>>) -> Json<Vec<Book>> {
 
 async fn update_book(
     State(library): State<Arc<Library>>,
-    Path(id): Path<i64>,
-    Json(patch): Json<BookPatch>,
-) -> Result<(StatusCode, Json<Book>), (StatusCode, Json<Value>)> {
-    match library.update(id, patch) {
-        Ok(book) => Ok((StatusCode::OK, Json(book))),
-        Err(e) => {
-            let status = match &e {
-                LibraryError::BookNotFound(_) => StatusCode::NOT_FOUND,
-                LibraryError::InvalidGenre(_)
-                | LibraryError::EmptyField(_)
-                | LibraryError::InvalidPageCount => StatusCode::UNPROCESSABLE_ENTITY,
-                LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            Err((status, Json(json!({ "error": e.to_string() }))))
-        }
-    }
+    ApiPath(id): ApiPath<i64>,
+    ApiJson(patch): ApiJson<BookPatch>,
+) -> Result<Json<Book>, ApiError> {
+    Ok(Json(library.update(id, patch)?))
 }
 
 async fn delete_book(
     State(library): State<Arc<Library>>,
-    Path(id): Path<i64>,
-) -> Result<(StatusCode, Json<Book>), (StatusCode, Json<Value>)> {
-    match library.delete(id) {
-        Ok(book) => Ok((StatusCode::OK, Json(book))),
-        Err(e) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": e.to_string() })),
-        )),
-    }
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Book>, ApiError> {
+    Ok(Json(library.delete(id)?))
 }
