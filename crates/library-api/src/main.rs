@@ -4,9 +4,9 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::get,
 };
-use library_api::{Book, BookDraft, Library, LibraryError};
+use library_api::{Book, BookDraft, BookPatch, Library, LibraryError};
 use serde_json::{Value, json};
 
 #[tokio::main]
@@ -23,8 +23,11 @@ async fn main() {
 
     let app = Router::new()
         .route("/health", get(health))
-        .route("/books", post(add_book))
-        .route("/books/{id}", get(get_book_by_id))
+        .route("/books", get(get_all_books).post(add_book))
+        .route(
+            "/books/{id}",
+            get(get_book_by_id).patch(update_book).delete(delete_book),
+        )
         .with_state(library);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
@@ -59,4 +62,41 @@ async fn get_book_by_id(
     Path(id): Path<i64>,
 ) -> Result<Json<Book>, StatusCode> {
     library.get(id).map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn get_all_books(State(library): State<Arc<Library>>) -> Json<Vec<Book>> {
+    Json(library.get_all())
+}
+
+async fn update_book(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<i64>,
+    Json(patch): Json<BookPatch>,
+) -> Result<(StatusCode, Json<Book>), (StatusCode, Json<Value>)> {
+    match library.update(id, patch) {
+        Ok(book) => Ok((StatusCode::OK, Json(book))),
+        Err(e) => {
+            let status = match &e {
+                LibraryError::BookNotFound(_) => StatusCode::NOT_FOUND,
+                LibraryError::InvalidGenre(_)
+                | LibraryError::EmptyField(_)
+                | LibraryError::InvalidPageCount => StatusCode::UNPROCESSABLE_ENTITY,
+                LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            Err((status, Json(json!({ "error": e.to_string() }))))
+        }
+    }
+}
+
+async fn delete_book(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<i64>,
+) -> Result<(StatusCode, Json<Book>), (StatusCode, Json<Value>)> {
+    match library.delete(id) {
+        Ok(book) => Ok((StatusCode::OK, Json(book))),
+        Err(e) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
 }
