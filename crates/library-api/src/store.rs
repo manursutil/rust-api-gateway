@@ -1,6 +1,9 @@
 use std::{collections::HashMap, sync::Mutex};
 
+use jiff::Zoned;
 use serde::{Deserialize, Serialize};
+
+use crate::loan::Loan;
 
 use super::{
     book::{Book, BookDraft, BookPatch},
@@ -8,13 +11,18 @@ use super::{
     member::{Member, MemberDraft},
 };
 
+/// How many books a member can have on loan at once.
+const MAX_LOANS_PER_MEMBER: usize = 3;
+
 /// The library's data, also used as its JSON representation.
 #[derive(Debug, Serialize, Deserialize)]
 struct LibraryState {
     books: HashMap<i64, Book>,
     members: HashMap<i64, Member>,
+    loans: HashMap<i64, Loan>,
     next_book_id: i64,
     next_member_id: i64,
+    next_loan_id: i64,
 }
 
 impl Default for LibraryState {
@@ -22,9 +30,20 @@ impl Default for LibraryState {
         Self {
             books: HashMap::new(),
             members: HashMap::new(),
+            loans: HashMap::new(),
             next_book_id: 1,
             next_member_id: 1,
+            next_loan_id: 1,
         }
+    }
+}
+
+impl LibraryState {
+    /// The open loan for a book, if it is lent out.
+    fn current_loan(&self, book_id: i64) -> Option<&Loan> {
+        self.loans
+            .values()
+            .find(|loan| loan.book_id == book_id && loan.is_open())
     }
 }
 
@@ -79,9 +98,8 @@ impl Library {
     /// Deletes a book and returns it. Fails if the book is on loan.
     pub fn delete_book(&self, id: i64) -> Result<Book, LibraryError> {
         let mut state = self.state.lock().unwrap();
-        let book = state.books.get(&id).ok_or(LibraryError::BookNotFound(id))?;
 
-        if book.loaned_to.is_some() {
+        if state.current_loan(id).is_some() {
             return Err(LibraryError::BookAlreadyLoaned(id));
         }
 
@@ -91,40 +109,60 @@ impl Library {
             .ok_or(LibraryError::BookNotFound(id))
     }
 
-    /// Loans a book to a member, returning the updated copy.
-    pub fn loan(&self, book_id: i64, member_id: i64) -> Result<Book, LibraryError> {
+    /// Loans a book to a member, returning the new loan.
+    /// Fails if the book is on loan or the member has reached the limit.
+    pub fn loan(&self, book_id: i64, member_id: i64) -> Result<Loan, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         if !state.members.contains_key(&member_id) {
             return Err(LibraryError::MemberNotFound(member_id));
         }
-
-        let book = state
-            .books
-            .get_mut(&book_id)
-            .ok_or(LibraryError::BookNotFound(book_id))?;
-
-        if book.loaned_to.is_some() {
+        if !state.books.contains_key(&book_id) {
+            return Err(LibraryError::BookNotFound(book_id));
+        }
+        if state.current_loan(book_id).is_some() {
             return Err(LibraryError::BookAlreadyLoaned(book_id));
         }
 
-        book.loaned_to = Some(member_id);
-        Ok(book.clone())
-    }
-
-    /// Marks a book as returned, returning the updated copy.
-    pub fn return_book(&self, book_id: i64) -> Result<Book, LibraryError> {
-        let mut state = self.state.lock().unwrap();
-        let book = state
-            .books
-            .get_mut(&book_id)
-            .ok_or(LibraryError::BookNotFound(book_id))?;
-
-        if book.loaned_to.take().is_none() {
-            return Err(LibraryError::BookNotLoaned(book_id));
+        let open_loans = state
+            .loans
+            .values()
+            .filter(|loan| loan.member_id == member_id && loan.is_open())
+            .count();
+        if open_loans >= MAX_LOANS_PER_MEMBER {
+            return Err(LibraryError::LoanLimitReached(member_id));
         }
 
-        Ok(book.clone())
+        let id = state.next_loan_id;
+        state.next_loan_id += 1;
+
+        let loan = Loan {
+            id,
+            book_id,
+            member_id,
+            lent_date: Zoned::now().date(),
+            returned_on: None,
+        };
+        state.loans.insert(id, loan.clone());
+
+        Ok(loan)
+    }
+
+    /// Closes a loan by its id, returning the closed loan.
+    pub fn return_loan(&self, loan_id: i64) -> Result<Loan, LibraryError> {
+        let mut state = self.state.lock().unwrap();
+
+        let loan = state
+            .loans
+            .get_mut(&loan_id)
+            .ok_or(LibraryError::LoanNotFound(loan_id))?;
+
+        if !loan.is_open() {
+            return Err(LibraryError::LoanAlreadyReturned(loan_id));
+        }
+
+        loan.returned_on = Some(Zoned::now().date());
+        Ok(loan.clone())
     }
 
     /// Returns the books a member has on loan.
@@ -136,9 +174,10 @@ impl Library {
         }
 
         Ok(state
-            .books
+            .loans
             .values()
-            .filter(|book| book.loaned_to == Some(member_id))
+            .filter(|loan| loan.member_id == member_id && loan.is_open())
+            .filter_map(|loan| state.books.get(&loan.book_id))
             .cloned()
             .collect())
     }
@@ -175,7 +214,11 @@ impl Library {
     pub fn delete_member(&self, id: i64) -> Result<Member, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
-        if state.books.values().any(|book| book.loaned_to == Some(id)) {
+        if state
+            .loans
+            .values()
+            .any(|loan| loan.member_id == id && loan.is_open())
+        {
             return Err(LibraryError::MemberHasLoans(id));
         }
 
@@ -383,10 +426,12 @@ mod tests {
     fn loans_a_book() {
         let (library, member_id) = init_library_with_member();
 
-        let book = library.loan(1, member_id).unwrap();
+        let loan = library.loan(1, member_id).unwrap();
 
-        assert_eq!(book.loaned_to, Some(member_id));
-        assert_eq!(library.get_book(1), Some(book));
+        assert_eq!(loan.book_id, 1);
+        assert_eq!(loan.member_id, member_id);
+        assert!(loan.is_open());
+        assert_eq!(sorted_ids(&library.loans_of(member_id).unwrap()), [1]);
     }
 
     #[test]
@@ -417,25 +462,33 @@ mod tests {
     #[test]
     fn returns_a_book() {
         let (library, member_id) = init_library_with_member();
-        library.loan(1, member_id).unwrap();
+        // Book 3 gets loan 1, so mixing up the ids would fail.
+        let loan = library.loan(3, member_id).unwrap();
 
-        let book = library.return_book(1).unwrap();
+        let returned = library.return_loan(loan.id).unwrap();
 
-        assert_eq!(book.loaned_to, None);
-        assert_eq!(library.get_book(1), Some(book));
+        assert_eq!(returned.id, loan.id);
+        assert_eq!(returned.book_id, 3);
+        assert!(!returned.is_open());
+        assert!(library.loans_of(member_id).unwrap().is_empty());
+        // It can be lent again.
+        assert!(library.loan(3, member_id).is_ok());
     }
 
     #[test]
-    fn return_rejects_missing_or_available_book() {
-        let library = init_library();
+    fn return_rejects_missing_or_closed_loan() {
+        let (library, member_id) = init_library_with_member();
 
         assert!(matches!(
-            library.return_book(999),
-            Err(LibraryError::BookNotFound(999))
+            library.return_loan(999),
+            Err(LibraryError::LoanNotFound(999))
         ));
+
+        let loan = library.loan(1, member_id).unwrap();
+        library.return_loan(loan.id).unwrap();
         assert!(matches!(
-            library.return_book(1),
-            Err(LibraryError::BookNotLoaned(1))
+            library.return_loan(loan.id),
+            Err(LibraryError::LoanAlreadyReturned(id)) if id == loan.id
         ));
     }
 
@@ -474,15 +527,33 @@ mod tests {
     #[test]
     fn cannot_delete_a_member_with_loans() {
         let (library, member_id) = init_library_with_member();
-        library.loan(1, member_id).unwrap();
+        let loan = library.loan(1, member_id).unwrap();
 
         assert!(matches!(
             library.delete_member(member_id),
             Err(LibraryError::MemberHasLoans(id)) if id == member_id
         ));
 
-        library.return_book(1).unwrap();
+        library.return_loan(loan.id).unwrap();
         assert!(library.delete_member(member_id).is_ok());
+    }
+
+    #[test]
+    fn limits_open_loans_per_member() {
+        let (library, member_id) = init_library_with_member();
+        let fourth = library.add_book(book_draft()).unwrap();
+        let first = library.loan(1, member_id).unwrap();
+        library.loan(2, member_id).unwrap();
+        library.loan(3, member_id).unwrap();
+
+        assert!(matches!(
+            library.loan(fourth, member_id),
+            Err(LibraryError::LoanLimitReached(id)) if id == member_id
+        ));
+
+        // Returned loans don't count.
+        library.return_loan(first.id).unwrap();
+        assert!(library.loan(fourth, member_id).is_ok());
     }
 
     // MEMBERS

@@ -18,8 +18,12 @@ pub enum LibraryError {
     InvalidIsbn(u64),
     /// The book is already on loan.
     BookAlreadyLoaned(i64),
-    /// The book is not on loan.
-    BookNotLoaned(i64),
+    /// No loan has this id.
+    LoanNotFound(i64),
+    /// The loan was already closed.
+    LoanAlreadyReturned(i64),
+    /// The member has the maximum number of open loans.
+    LoanLimitReached(i64),
     /// No member has this id.
     MemberNotFound(i64),
     /// The member still has books on loan.
@@ -39,7 +43,11 @@ impl fmt::Display for LibraryError {
             Self::BookNotFound(id) => write!(f, "no book with id {id}"),
             Self::InvalidIsbn(isbn) => write!(f, "{isbn} is not valid"),
             Self::BookAlreadyLoaned(id) => write!(f, "book {id} is already on loan"),
-            Self::BookNotLoaned(id) => write!(f, "book {id} is not on loan"),
+            Self::LoanNotFound(id) => write!(f, "no loan with id {id}"),
+            Self::LoanAlreadyReturned(id) => write!(f, "loan {id} was already returned"),
+            Self::LoanLimitReached(id) => {
+                write!(f, "member {id} already has the maximum number of loans")
+            }
             Self::MemberNotFound(id) => write!(f, "no member with id {id}"),
             Self::MemberHasLoans(id) => write!(f, "member {id} still has books on loan"),
             Self::EmailAlreadyUsed(email) => write!(f, "email '{email}' is already in use"),

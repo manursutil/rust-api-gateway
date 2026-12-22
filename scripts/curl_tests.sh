@@ -127,6 +127,11 @@ check "get second member"       200 GET  /members/2
 check "list members"            405 GET    /members
 check "delete member"           405 DELETE /members/1
 
+# loans
+check "borrow a book"           201 POST /loans '{"book_id":2,"member_id":1}'
+check "list member loans"       200 GET  /members/1/loans
+check "return a book"           200 POST /loans/1/return
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

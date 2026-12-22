@@ -10,7 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use library_api::{Book, BookDraft, BookPatch, Library, LibraryError, Member, MemberDraft};
+use library_api::{
+    Book, BookDraft, BookPatch, Library, LibraryError, Loan, LoanRequest, Member, MemberDraft,
+};
 use serde_json::{Value, json};
 
 struct ApiError {
@@ -27,11 +29,12 @@ impl IntoResponse for ApiError {
 impl From<LibraryError> for ApiError {
     fn from(value: LibraryError) -> Self {
         let status = match &value {
-            LibraryError::BookNotFound(_) | LibraryError::MemberNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
+            LibraryError::BookNotFound(_)
+            | LibraryError::MemberNotFound(_)
+            | LibraryError::LoanNotFound(_) => StatusCode::NOT_FOUND,
             LibraryError::BookAlreadyLoaned(_)
-            | LibraryError::BookNotLoaned(_)
+            | LibraryError::LoanAlreadyReturned(_)
+            | LibraryError::LoanLimitReached(_)
             | LibraryError::MemberHasLoans(_)
             | LibraryError::EmailAlreadyUsed(_) => StatusCode::CONFLICT,
             LibraryError::InvalidGenre(_)
@@ -97,6 +100,9 @@ async fn main() {
         )
         .route("/members", post(add_member))
         .route("/members/{id}", get(get_member_by_id))
+        .route("/members/{id}/loans", get(get_member_loans))
+        .route("/loans", post(loan_book))
+        .route("/loans/{id}/return", post(return_loan))
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(library);
@@ -177,4 +183,27 @@ async fn get_member_by_id(
         .get_member(id)
         .ok_or(LibraryError::MemberNotFound(id))?;
     Ok(Json(member))
+}
+
+async fn loan_book(
+    State(library): State<Arc<Library>>,
+    ApiJson(request): ApiJson<LoanRequest>,
+) -> Result<(StatusCode, Json<Loan>), ApiError> {
+    let loan = library.loan(request.book_id, request.member_id)?;
+    Ok((StatusCode::CREATED, Json(loan)))
+}
+
+async fn return_loan(
+    State(library): State<Arc<Library>>,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Loan>, ApiError> {
+    Ok(Json(library.return_loan(id)?))
+}
+
+/// The books a member currently has on loan.
+async fn get_member_loans(
+    State(library): State<Arc<Library>>,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Vec<Book>>, ApiError> {
+    Ok(Json(library.loans_of(id)?))
 }

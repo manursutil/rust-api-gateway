@@ -12,8 +12,6 @@ pub struct Book {
     pub page_count: u32,
     pub publisher: String,
     pub genre: Genre,
-    /// Id of the member who has the book. `None` means it is available.
-    pub loaned_to: Option<i64>,
 }
 
 /// A book that has not been assigned an id yet.
@@ -83,7 +81,6 @@ impl BookDraft {
             page_count: self.page_count,
             publisher: self.publisher,
             genre: self.genre,
-            loaned_to: None,
         }
     }
 }
