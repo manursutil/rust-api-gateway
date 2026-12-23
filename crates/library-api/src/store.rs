@@ -249,6 +249,11 @@ impl Library {
             .cloned()
             .collect()
     }
+
+    pub fn is_book_available(&self, id: i64) -> bool {
+        let state = self.state.lock().unwrap();
+        state.books.contains_key(&id) && state.current_loan(id).is_none()
+    }
 }
 
 #[cfg(test)]

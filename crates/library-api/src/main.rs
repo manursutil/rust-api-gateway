@@ -3,7 +3,7 @@ use std::{env::VarError, sync::Arc};
 use axum::{
     Json, Router,
     extract::{
-        FromRequest, FromRequestParts, Path, State,
+        FromRequest, FromRequestParts, Path, Query, State,
         rejection::{JsonRejection, PathRejection},
     },
     http::{Method, StatusCode, Uri},
@@ -14,6 +14,7 @@ use jiff::Zoned;
 use library_api::{
     Book, BookDraft, BookPatch, Library, LibraryError, Loan, LoanRequest, Member, MemberDraft,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 struct ApiError {
@@ -79,6 +80,18 @@ struct ApiJson<T>(T);
 #[derive(FromRequestParts)]
 #[from_request(via(Path), rejection(ApiError))]
 struct ApiPath<T>(T);
+
+#[derive(Deserialize)]
+struct BookFilters {
+    author: Option<String>,
+    available: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Pagination {
+    page: Option<usize>,
+    per_page: Option<usize>,
+}
 
 #[tokio::main]
 async fn main() {
@@ -149,8 +162,47 @@ async fn get_book_by_id(
     Ok(Json(book))
 }
 
-async fn get_all_books(State(library): State<Arc<Library>>) -> Json<Vec<Book>> {
-    Json(library.get_all_books())
+#[derive(Serialize)]
+struct GetBookJsonFormat {
+    books: Vec<Book>,
+    total: usize,
+}
+
+fn filter_and_paginate(
+    mut books: Vec<Book>,
+    filters: &BookFilters,
+    pagination: &Pagination,
+    is_available: impl Fn(i64) -> bool,
+) -> GetBookJsonFormat {
+    if let Some(author) = &filters.author {
+        let author = author.to_lowercase();
+        books.retain(|book| book.author.to_lowercase() == author);
+    }
+    if let Some(available) = filters.available {
+        books.retain(|book| is_available(book.id) == available);
+    }
+
+    let page = pagination.page.unwrap_or(1).max(1);
+    let limit = pagination.per_page.unwrap_or(10).clamp(1, 100);
+    let offset = (page - 1).saturating_mul(limit);
+
+    let total = books.len();
+    let books = books.into_iter().skip(offset).take(limit).collect();
+
+    GetBookJsonFormat { books, total }
+}
+
+async fn get_all_books(
+    State(library): State<Arc<Library>>,
+    Query(filters): Query<BookFilters>,
+    Query(pagination): Query<Pagination>,
+) -> Json<GetBookJsonFormat> {
+    Json(filter_and_paginate(
+        library.get_all_books(),
+        &filters,
+        &pagination,
+        |id| library.is_book_available(id),
+    ))
 }
 
 async fn update_book(
@@ -214,4 +266,81 @@ async fn get_member_loans(
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     Ok(Json(library.loans_of(id)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use library_api::Genre;
+
+    fn run(
+        author: Option<&str>,
+        available: Option<bool>,
+        page: Option<usize>,
+        per_page: Option<usize>,
+    ) -> (usize, Vec<i64>) {
+        let authors = [
+            "Jane Austen",
+            "Frank Herbert",
+            "Mikhail Bulgakov",
+            "Fyodor Dostoevsky",
+            "Gabriel García Márquez",
+            "Leo Tolstoy",
+        ];
+        let books = (1..)
+            .zip(authors)
+            .map(|(id, author)| Book {
+                id,
+                isbn: 9_780_441_172_719,
+                title: "Title".to_string(),
+                author: author.to_string(),
+                language: "English".to_string(),
+                page_count: 100,
+                publisher: "Publisher".to_string(),
+                genre: Genre::Mystery,
+            })
+            .collect();
+        let filters = BookFilters {
+            author: author.map(String::from),
+            available,
+        };
+        let pagination = Pagination { page, per_page };
+
+        let result = filter_and_paginate(books, &filters, &pagination, |id| id != 3);
+
+        (result.total, result.books.iter().map(|b| b.id).collect())
+    }
+
+    #[test]
+    fn filters_by_author() {
+        let by = |author| run(Some(author), None, None, None);
+
+        assert_eq!(by("Mikhail Bulgakov"), (1, vec![3]));
+        assert_eq!(by("mikhail BULGAKOV"), (1, vec![3]));
+        assert_eq!(by("GABRIEL GARCÍA MÁRQUEZ"), (1, vec![5]));
+        assert_eq!(by("Nobody"), (0, vec![]));
+    }
+
+    #[test]
+    fn filters_by_availability() {
+        let author = Some("Mikhail Bulgakov");
+
+        assert_eq!(run(None, Some(true), None, None), (5, vec![1, 2, 4, 5, 6]));
+        assert_eq!(run(None, Some(false), None, None), (1, vec![3]));
+        assert_eq!(run(author, Some(false), None, None), (1, vec![3]));
+        assert_eq!(run(author, Some(true), None, None), (0, vec![]));
+    }
+
+    #[test]
+    fn paginates() {
+        let page = |page, per_page| run(None, None, page, per_page);
+        let all = vec![1, 2, 3, 4, 5, 6];
+
+        assert_eq!(page(None, None), (6, all.clone()));
+        assert_eq!(page(None, Some(4)), (6, vec![1, 2, 3, 4]));
+        assert_eq!(page(Some(2), Some(4)), (6, vec![5, 6]));
+        assert_eq!(page(Some(99), None), (6, vec![]));
+        assert_eq!(page(Some(0), None), (6, all));
+        assert_eq!(page(None, Some(0)), (6, vec![1]));
+    }
 }
