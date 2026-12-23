@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{
         FromRequest, FromRequestParts, Path, Query, State,
-        rejection::{JsonRejection, PathRejection},
+        rejection::{JsonRejection, PathRejection, QueryRejection},
     },
     http::{Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -46,10 +46,14 @@ impl From<LibraryError> for ApiError {
             | LibraryError::TitleTooLong => StatusCode::UNPROCESSABLE_ENTITY,
             LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        Self {
-            status,
-            message: value.to_string(),
-        }
+        let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
+            eprintln!("internal error: {value}");
+            "internal server error".to_string()
+        } else {
+            value.to_string()
+        };
+
+        Self { status, message }
     }
 }
 
@@ -71,6 +75,15 @@ impl From<PathRejection> for ApiError {
     }
 }
 
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
+        Self {
+            status: rejection.status(),
+            message: rejection.body_text(),
+        }
+    }
+}
+
 /// Like `Json`, but rejects with an `ApiError`.
 #[derive(FromRequest)]
 #[from_request(via(Json), rejection(ApiError))]
@@ -80,6 +93,11 @@ struct ApiJson<T>(T);
 #[derive(FromRequestParts)]
 #[from_request(via(Path), rejection(ApiError))]
 struct ApiPath<T>(T);
+
+/// Like `Query`, but rejects with an `ApiError`.
+#[derive(FromRequestParts)]
+#[from_request(via(Query), rejection(ApiError))]
+struct ApiQuery<T>(T);
 
 #[derive(Deserialize)]
 struct BookFilters {
@@ -194,8 +212,8 @@ fn filter_and_paginate(
 
 async fn get_all_books(
     State(library): State<Arc<Library>>,
-    Query(filters): Query<BookFilters>,
-    Query(pagination): Query<Pagination>,
+    ApiQuery(filters): ApiQuery<BookFilters>,
+    ApiQuery(pagination): ApiQuery<Pagination>,
 ) -> Json<GetBookJsonFormat> {
     Json(filter_and_paginate(
         library.get_all_books(),
