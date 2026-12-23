@@ -20,7 +20,6 @@ async fn loan_request_race_test() {
             publisher: "Ace".to_string(),
             genre: Genre::Mystery,
         })
-        .ok()
         .expect("book should be added");
 
     let mut handles = Vec::with_capacity(workers);
@@ -30,7 +29,6 @@ async fn loan_request_race_test() {
                 email: format!("member{i}@example.com"),
                 name: format!("Member {i}"),
             })
-            .ok()
             .expect("member should be added");
         let state = Arc::clone(&state);
         let barrier = Arc::clone(&barrier);
