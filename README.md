@@ -1,5 +1,7 @@
 # API Gateway
 
+**Current status:** the library API backend works with in-memory storage; the gateway itself is not built yet.
+
 A small API gateway in Rust that checks who is calling, limits how many requests each client can make, and forwards each request to a healthy backend.
 
 See [DESIGN.md](DESIGN.md) for the scope and open questions.
