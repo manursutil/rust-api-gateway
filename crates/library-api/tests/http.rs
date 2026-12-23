@@ -525,6 +525,95 @@ async fn loaning_same_book_twice_gets_409() {
     check_get(&app, "/members/2/loans", json!([])).await;
 }
 
+#[tokio::test]
+async fn reject_a_member_fouth_loan() {
+    let app = populated_app().await;
+    for id in 1..=3 {
+        borrow(&app, id, id, 1).await;
+    }
+
+    let request = json!({ "book_id": 4, "member_id": 1 });
+    check_error(
+        &app,
+        "POST",
+        "/loans",
+        Some(request),
+        StatusCode::CONFLICT,
+        "member 1 already has the maximum number of loans",
+    )
+    .await;
+    check_books(&app, "/books?available=false", 3, &[1, 2, 3]).await;
+}
+
+#[tokio::test]
+async fn cannot_return_a_loan_twice() {
+    let app = app();
+    create(&app, "/books", dune(), 1).await;
+    create(&app, "/members", ana(), 1).await;
+    borrow(&app, 1, 1, 1).await;
+    give_back(&app, 1, 1, 1).await;
+
+    check_error(
+        &app,
+        "POST",
+        "/loans/1/return",
+        None,
+        StatusCode::CONFLICT,
+        "loan 1 was already returned",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn returning_a_loan_that_doesnt_exist() {
+    check_error(
+        &app(),
+        "POST",
+        "/loans/9999/return",
+        None,
+        StatusCode::NOT_FOUND,
+        "no loan with id 9999",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn borrowing_a_missing_book() {
+    let app = app();
+    create(&app, "/members", ana(), 1).await;
+
+    let request = json!({ "book_id": 9999, "member_id": 1 });
+    check_error(
+        &app,
+        "POST",
+        "/loans",
+        Some(request),
+        StatusCode::NOT_FOUND,
+        "no book with id 9999",
+    )
+    .await;
+    check_get(&app, "/members/1/loans", json!([])).await;
+}
+
+#[tokio::test]
+async fn cannot_delete_a_member_with_active_loan() {
+    let app = app();
+    create(&app, "/books", dune(), 1).await;
+    create(&app, "/members", ana(), 1).await;
+    borrow(&app, 1, 1, 1).await;
+
+    check_error(
+        &app,
+        "DELETE",
+        "/members/1",
+        None,
+        StatusCode::CONFLICT,
+        "member 1 still has books on loan",
+    )
+    .await;
+    check_get(&app, "/members/1", with(ana(), "id", 1)).await;
+}
+
 // filters and pagination
 
 /// Books 1 to 5, ids in the order of `library_books`, and Ana as member 1.
