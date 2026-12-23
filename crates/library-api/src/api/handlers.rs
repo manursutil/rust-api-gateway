@@ -1,14 +1,17 @@
 use std::sync::Arc;
 
+use crate::book::{Book, BookDraft, BookPatch};
+use crate::error::LibraryError;
+use crate::loan::{Loan, LoanRequest};
+use crate::member::{Member, MemberDraft};
+use crate::store::Library;
+
 use axum::{
     Json,
     extract::State,
     http::{Method, StatusCode, Uri},
 };
 use jiff::Zoned;
-use library_api::{
-    Book, BookDraft, BookPatch, Library, LibraryError, Loan, LoanRequest, Member, MemberDraft,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -172,7 +175,7 @@ pub async fn return_loan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use library_api::Genre;
+    use crate::genre::Genre;
 
     fn run(
         author: Option<&str>,

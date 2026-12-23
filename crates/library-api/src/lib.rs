@@ -1,3 +1,4 @@
+pub mod api;
 mod book;
 mod error;
 mod genre;

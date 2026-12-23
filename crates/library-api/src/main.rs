@@ -1,4 +1,4 @@
-mod api;
+use library_api::api::router;
 
 use std::{env::VarError, sync::Arc};
 
@@ -6,7 +6,7 @@ use library_api::Library;
 
 #[tokio::main]
 async fn main() {
-    let app = api::router(Arc::new(Library::new()));
+    let app = router(Arc::new(Library::new()));
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()))
         .await

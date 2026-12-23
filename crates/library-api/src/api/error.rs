@@ -1,10 +1,10 @@
+use crate::error::LibraryError;
 use axum::{
     Json,
     extract::rejection::{JsonRejection, PathRejection, QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use library_api::LibraryError;
 use serde_json::json;
 
 pub struct ApiError {
