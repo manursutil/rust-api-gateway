@@ -32,3 +32,6 @@ jobs:
 
       - name: API tests
         run: bash scripts/curl_tests.sh
+
+      - name: Race test loop
+        run: bash scripts/race_test_loop.sh
