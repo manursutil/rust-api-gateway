@@ -4,8 +4,30 @@ A small API gateway in Rust that checks who is calling, limits how many requests
 
 See [DESIGN.md](DESIGN.md) for the scope and open questions.
 
-## Step 0: Setup
+## Routes
 
-- A Cargo workspace with shared dependencies and `Cargo.lock` committed.
-- CI that runs on every push.
-- A design doc covering what the gateway does, what it won't do, and what's still undecided.
+- `GET /health`
+- `GET, POST /books`
+- `GET, PATCH, DELETE /books/{id}`
+- `POST /members`
+- `GET, DELETE /members/{id}`
+- `GET /members/{id}/loans`
+- `POST /loans`
+- `POST /loans/{id}/return`
+
+## How to run
+
+```sh
+cargo run
+```
+
+The server listens on port 3000. Set `PORT` to change it and `RUST_LOG` to change the log level.
+
+## Run the tests
+
+```sh
+cargo test                 # unit, HTTP and race tests
+bash scripts/check.sh      # everything: format, clippy, tests, curl smoke test, race loop
+```
+
+`check.sh` reformats the code if needed, and its curl test needs port 3000 free.
