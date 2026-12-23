@@ -5,6 +5,7 @@ use axum::{
     Router,
     routing::{get, post},
 };
+use tower_http::trace::TraceLayer;
 
 use super::handlers::*;
 
@@ -23,5 +24,6 @@ pub fn router(library: Arc<Library>) -> Router {
         .route("/loans/{id}/return", post(return_loan))
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(TraceLayer::new_for_http())
         .with_state(library)
 }

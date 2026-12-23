@@ -9,4 +9,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
 jiff = { version = "0.2", features = ["serde"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace"] }
 http-body-util = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
