@@ -1,5 +1,5 @@
 use jiff::civil::date;
-use library_api::{BookDraft, Genre, Library, MemberDraft};
+use library_api::{BookDraft, Genre, Library, LibraryStore, MemberDraft};
 use std::sync::Arc;
 use tokio::sync::Barrier;
 

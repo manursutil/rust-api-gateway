@@ -1,5 +1,6 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{collections::BTreeMap, sync::Arc, sync::Mutex};
 
+use async_trait::async_trait;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -47,19 +48,52 @@ impl LibraryState {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Library {
-    state: Mutex<LibraryState>,
+#[async_trait]
+pub trait LibraryStore: Send + Sync {
+    /// Validates and adds a book, returning its new id.
+    async fn add_book(&self, draft: BookDraft) -> Result<i64, LibraryError>;
+    /// Returns a copy of the stored book
+    async fn get_book(&self, id: i64) -> Result<Option<Book>, LibraryError>;
+    /// Returns a vector containing all the books in the library.
+    async fn get_all_books(&self) -> Result<Vec<Book>, LibraryError>;
+    /// Applies a patch to a book, returning the updated copy.
+    async fn update_book(&self, id: i64, patch: BookPatch) -> Result<Book, LibraryError>;
+    /// Deletes a book and returns it. Fails if the book is on loan.
+    async fn delete_book(&self, id: i64) -> Result<Book, LibraryError>;
+    /// Loans a book to a member, returning the new loan.
+    /// Fails if the book is on loan or the member has reached the limit.
+    async fn loan(
+        &self,
+        book_id: i64,
+        member_id: i64,
+        now_date: Date,
+    ) -> Result<Loan, LibraryError>;
+    /// Closes a loan by its id, returning the closed loan.
+    async fn return_loan(&self, loan_id: i64, now_date: Date) -> Result<Loan, LibraryError>;
+    /// Returns the books a member has on loan.
+    async fn loans_of(&self, member_id: i64) -> Result<Vec<Book>, LibraryError>;
+    /// Validates and adds a member, returning their new id.
+    /// Fails if another member already uses the email.
+    async fn add_member(&self, draft: MemberDraft) -> Result<i64, LibraryError>;
+    /// Returns a copy of the stored member.
+    async fn get_member(&self, id: i64) -> Result<Option<Member>, LibraryError>;
+    /// Deletes a member and returns them. Fails if they still have loans.
+    async fn delete_member(&self, id: i64) -> Result<Member, LibraryError>;
+    /// Returns a vector containing all the members of the library.
+    async fn get_all_members(&self) -> Result<Vec<Member>, LibraryError>;
+    async fn overdue_loans(&self, today: Date) -> Result<Vec<Loan>, LibraryError>;
+    async fn get_available_book_ids(&self) -> Result<Vec<i64>, LibraryError>;
 }
 
-impl Library {
-    /// Creates a new default library
-    pub fn new() -> Self {
-        Self::default()
+pub type SharedStore = Arc<dyn LibraryStore>;
+
+#[async_trait]
+impl LibraryStore for Library {
+    async fn get_book(&self, id: i64) -> Result<Option<Book>, LibraryError> {
+        Ok(self.state.lock().unwrap().books.get(&id).cloned())
     }
 
-    /// Validates and adds a book, returning its new id.
-    pub async fn add_book(&self, draft: BookDraft) -> Result<i64, LibraryError> {
+    async fn add_book(&self, draft: BookDraft) -> Result<i64, LibraryError> {
         draft.validate()?;
 
         let mut state = self.state.lock().unwrap();
@@ -70,18 +104,11 @@ impl Library {
         Ok(id)
     }
 
-    /// Returns a copy of the stored book
-    pub async fn get_book(&self, id: i64) -> Result<Option<Book>, LibraryError> {
-        Ok(self.state.lock().unwrap().books.get(&id).cloned())
-    }
-
-    /// Returns a vector containing all the books in the library.
-    pub async fn get_all_books(&self) -> Result<Vec<Book>, LibraryError> {
+    async fn get_all_books(&self) -> Result<Vec<Book>, LibraryError> {
         Ok(self.state.lock().unwrap().books.values().cloned().collect())
     }
 
-    /// Applies a patch to a book, returning the updated copy.
-    pub async fn update_book(&self, id: i64, patch: BookPatch) -> Result<Book, LibraryError> {
+    async fn update_book(&self, id: i64, patch: BookPatch) -> Result<Book, LibraryError> {
         patch.validate()?;
 
         let mut state = self.state.lock().unwrap();
@@ -95,8 +122,7 @@ impl Library {
         Ok(book.clone())
     }
 
-    /// Deletes a book and returns it. Fails if the book is on loan.
-    pub async fn delete_book(&self, id: i64) -> Result<Book, LibraryError> {
+    async fn delete_book(&self, id: i64) -> Result<Book, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         if state.current_loan(id).is_some() {
@@ -109,9 +135,7 @@ impl Library {
             .ok_or(LibraryError::BookNotFound(id))
     }
 
-    /// Loans a book to a member, returning the new loan.
-    /// Fails if the book is on loan or the member has reached the limit.
-    pub async fn loan(
+    async fn loan(
         &self,
         book_id: i64,
         member_id: i64,
@@ -153,8 +177,7 @@ impl Library {
         Ok(loan)
     }
 
-    /// Closes a loan by its id, returning the closed loan.
-    pub async fn return_loan(&self, loan_id: i64, now_date: Date) -> Result<Loan, LibraryError> {
+    async fn return_loan(&self, loan_id: i64, now_date: Date) -> Result<Loan, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         let loan = state
@@ -170,8 +193,7 @@ impl Library {
         Ok(loan.clone())
     }
 
-    /// Returns the books a member has on loan.
-    pub async fn loans_of(&self, member_id: i64) -> Result<Vec<Book>, LibraryError> {
+    async fn loans_of(&self, member_id: i64) -> Result<Vec<Book>, LibraryError> {
         let state = self.state.lock().unwrap();
 
         if !state.members.contains_key(&member_id) {
@@ -187,9 +209,7 @@ impl Library {
             .collect())
     }
 
-    /// Validates and adds a member, returning their new id.
-    /// Fails if another member already uses the email.
-    pub async fn add_member(&self, draft: MemberDraft) -> Result<i64, LibraryError> {
+    async fn add_member(&self, draft: MemberDraft) -> Result<i64, LibraryError> {
         draft.validate()?;
 
         let mut state = self.state.lock().unwrap();
@@ -210,13 +230,11 @@ impl Library {
         Ok(id)
     }
 
-    /// Returns a copy of the stored member.
-    pub async fn get_member(&self, id: i64) -> Result<Option<Member>, LibraryError> {
+    async fn get_member(&self, id: i64) -> Result<Option<Member>, LibraryError> {
         Ok(self.state.lock().unwrap().members.get(&id).cloned())
     }
 
-    /// Deletes a member and returns them. Fails if they still have loans.
-    pub async fn delete_member(&self, id: i64) -> Result<Member, LibraryError> {
+    async fn delete_member(&self, id: i64) -> Result<Member, LibraryError> {
         let mut state = self.state.lock().unwrap();
 
         if state
@@ -233,8 +251,7 @@ impl Library {
             .ok_or(LibraryError::MemberNotFound(id))
     }
 
-    /// Returns a vector containing all the members of the library.
-    pub async fn get_all_members(&self) -> Result<Vec<Member>, LibraryError> {
+    async fn get_all_members(&self) -> Result<Vec<Member>, LibraryError> {
         Ok(self
             .state
             .lock()
@@ -245,7 +262,7 @@ impl Library {
             .collect())
     }
 
-    pub async fn overdue_loans(&self, today: Date) -> Result<Vec<Loan>, LibraryError> {
+    async fn overdue_loans(&self, today: Date) -> Result<Vec<Loan>, LibraryError> {
         Ok(self
             .state
             .lock()
@@ -257,12 +274,7 @@ impl Library {
             .collect())
     }
 
-    pub async fn is_book_available(&self, id: i64) -> Result<bool, LibraryError> {
-        let state = self.state.lock().unwrap();
-        Ok(state.books.contains_key(&id) && state.current_loan(id).is_none())
-    }
-
-    pub async fn get_available_book_ids(&self) -> Result<Vec<i64>, LibraryError> {
+    async fn get_available_book_ids(&self) -> Result<Vec<i64>, LibraryError> {
         let state = self.state.lock().unwrap();
 
         let ids = state
@@ -273,6 +285,23 @@ impl Library {
             .collect();
 
         Ok(ids)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Library {
+    state: Mutex<LibraryState>,
+}
+
+impl Library {
+    /// Creates a new default library
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn is_book_available(&self, id: i64) -> Result<bool, LibraryError> {
+        let state = self.state.lock().unwrap();
+        Ok(state.books.contains_key(&id) && state.current_loan(id).is_none())
     }
 }
 

@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use crate::store::Library;
+use crate::SharedStore;
 use axum::{
     Router,
     routing::{get, post},
@@ -9,7 +7,7 @@ use tower_http::trace::TraceLayer;
 
 use super::handlers::*;
 
-pub fn router(library: Arc<Library>) -> Router {
+pub fn router(library: SharedStore) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/books", get(get_all_books).post(add_book))

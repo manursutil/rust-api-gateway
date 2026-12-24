@@ -14,3 +14,4 @@ pub use genre::Genre;
 pub use loan::{Loan, LoanRequest};
 pub use member::{Member, MemberDraft};
 pub use store::Library;
+pub use store::{LibraryStore, SharedStore};

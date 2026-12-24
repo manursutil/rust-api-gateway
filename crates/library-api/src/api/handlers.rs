@@ -1,11 +1,10 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 
+use crate::SharedStore;
 use crate::book::{Book, BookDraft, BookPatch};
 use crate::error::LibraryError;
 use crate::loan::{Loan, LoanRequest};
 use crate::member::{Member, MemberDraft};
-use crate::store::Library;
 
 use axum::{
     Json,
@@ -58,7 +57,7 @@ pub async fn health() -> Json<Value> {
 }
 
 pub async fn add_book(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiJson(draft): ApiJson<BookDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let id = library.add_book(draft).await?;
@@ -66,7 +65,7 @@ pub async fn add_book(
 }
 
 pub async fn get_book_by_id(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
     let book = library
@@ -77,7 +76,7 @@ pub async fn get_book_by_id(
 }
 
 pub async fn get_all_books(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiQuery(filters): ApiQuery<BookFilters>,
     ApiQuery(pagination): ApiQuery<Pagination>,
 ) -> Result<Json<GetBookJsonFormat>, ApiError> {
@@ -127,7 +126,7 @@ fn filter_and_paginate(
 }
 
 pub async fn update_book(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
     ApiJson(patch): ApiJson<BookPatch>,
 ) -> Result<Json<Book>, ApiError> {
@@ -135,14 +134,14 @@ pub async fn update_book(
 }
 
 pub async fn delete_book(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
     Ok(Json(library.delete_book(id).await?))
 }
 
 pub async fn add_member(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiJson(draft): ApiJson<MemberDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let id = library.add_member(draft).await?;
@@ -150,7 +149,7 @@ pub async fn add_member(
 }
 
 pub async fn get_member_by_id(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Member>, ApiError> {
     let member = library
@@ -161,7 +160,7 @@ pub async fn get_member_by_id(
 }
 
 pub async fn delete_member(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Member>, ApiError> {
     Ok(Json(library.delete_member(id).await?))
@@ -169,14 +168,14 @@ pub async fn delete_member(
 
 /// The books a member currently has on loan.
 pub async fn get_member_loans(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     Ok(Json(library.loans_of(id).await?))
 }
 
 pub async fn loan_book(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiJson(request): ApiJson<LoanRequest>,
 ) -> Result<(StatusCode, Json<Loan>), ApiError> {
     let loan = library
@@ -186,7 +185,7 @@ pub async fn loan_book(
 }
 
 pub async fn return_loan(
-    State(library): State<Arc<Library>>,
+    State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Loan>, ApiError> {
     Ok(Json(library.return_loan(id, Zoned::now().date()).await?))
