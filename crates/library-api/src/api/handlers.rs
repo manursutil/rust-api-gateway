@@ -11,7 +11,7 @@ use axum::{
     extract::State,
     http::{Method, StatusCode, Uri},
 };
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -179,7 +179,11 @@ pub async fn loan_book(
     ApiJson(request): ApiJson<LoanRequest>,
 ) -> Result<(StatusCode, Json<Loan>), ApiError> {
     let loan = library
-        .loan(request.book_id, request.member_id, Zoned::now().date())
+        .loan(
+            request.book_id,
+            request.member_id,
+            ZonedDateTime::now().date(),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(loan)))
 }
@@ -188,7 +192,9 @@ pub async fn return_loan(
     State(library): State<SharedStore>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Loan>, ApiError> {
-    Ok(Json(library.return_loan(id, Zoned::now().date()).await?))
+    Ok(Json(
+        library.return_loan(id, ZonedDateTime::now().date()).await?,
+    ))
 }
 
 #[cfg(test)]

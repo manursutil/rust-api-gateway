@@ -4,6 +4,7 @@ mod error;
 mod genre;
 mod loan;
 mod member;
+mod pg_store;
 mod store;
 #[cfg(test)]
 mod test_support;

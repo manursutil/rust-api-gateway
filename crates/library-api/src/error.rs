@@ -31,7 +31,7 @@ pub enum LibraryError {
     /// Another member already uses this email.
     EmailAlreadyUsed(String),
     /// Database failure
-    StorageFailed,
+    StorageFailed(sqlx::Error),
 }
 
 impl fmt::Display for LibraryError {
@@ -53,7 +53,7 @@ impl fmt::Display for LibraryError {
             Self::MemberNotFound(id) => write!(f, "no member with id {id}"),
             Self::MemberHasLoans(id) => write!(f, "member {id} still has books on loan"),
             Self::EmailAlreadyUsed(email) => write!(f, "email '{email}' is already in use"),
-            Self::StorageFailed => write!(f, "the store failed"),
+            Self::StorageFailed(error) => write!(f, "the store failed: {error}"),
         }
     }
 }
@@ -63,5 +63,11 @@ impl std::error::Error for LibraryError {}
 impl From<serde_json::Error> for LibraryError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
+    }
+}
+
+impl From<sqlx::Error> for LibraryError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::StorageFailed(error)
     }
 }
