@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::book::{Book, BookDraft, BookPatch};
@@ -60,7 +61,7 @@ pub async fn add_book(
     State(library): State<Arc<Library>>,
     ApiJson(draft): ApiJson<BookDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let id = library.add_book(draft)?;
+    let id = library.add_book(draft).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -68,7 +69,10 @@ pub async fn get_book_by_id(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
-    let book = library.get_book(id).ok_or(LibraryError::BookNotFound(id))?;
+    let book = library
+        .get_book(id)
+        .await?
+        .ok_or(LibraryError::BookNotFound(id))?;
     Ok(Json(book))
 }
 
@@ -76,13 +80,26 @@ pub async fn get_all_books(
     State(library): State<Arc<Library>>,
     ApiQuery(filters): ApiQuery<BookFilters>,
     ApiQuery(pagination): ApiQuery<Pagination>,
-) -> Json<GetBookJsonFormat> {
-    Json(filter_and_paginate(
-        library.get_all_books(),
+) -> Result<Json<GetBookJsonFormat>, ApiError> {
+    let books = library.get_all_books().await?;
+
+    // Only needed when filtering by availability.
+    let available_ids: HashSet<i64> = if filters.available.is_some() {
+        library
+            .get_available_book_ids()
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    Ok(Json(filter_and_paginate(
+        books,
         &filters,
         &pagination,
-        |id| library.is_book_available(id),
-    ))
+        |id| available_ids.contains(&id),
+    )))
 }
 
 fn filter_and_paginate(
@@ -114,21 +131,21 @@ pub async fn update_book(
     ApiPath(id): ApiPath<i64>,
     ApiJson(patch): ApiJson<BookPatch>,
 ) -> Result<Json<Book>, ApiError> {
-    Ok(Json(library.update_book(id, patch)?))
+    Ok(Json(library.update_book(id, patch).await?))
 }
 
 pub async fn delete_book(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Book>, ApiError> {
-    Ok(Json(library.delete_book(id)?))
+    Ok(Json(library.delete_book(id).await?))
 }
 
 pub async fn add_member(
     State(library): State<Arc<Library>>,
     ApiJson(draft): ApiJson<MemberDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let id = library.add_member(draft)?;
+    let id = library.add_member(draft).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -138,6 +155,7 @@ pub async fn get_member_by_id(
 ) -> Result<Json<Member>, ApiError> {
     let member = library
         .get_member(id)
+        .await?
         .ok_or(LibraryError::MemberNotFound(id))?;
     Ok(Json(member))
 }
@@ -146,7 +164,7 @@ pub async fn delete_member(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Member>, ApiError> {
-    Ok(Json(library.delete_member(id)?))
+    Ok(Json(library.delete_member(id).await?))
 }
 
 /// The books a member currently has on loan.
@@ -154,14 +172,16 @@ pub async fn get_member_loans(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Vec<Book>>, ApiError> {
-    Ok(Json(library.loans_of(id)?))
+    Ok(Json(library.loans_of(id).await?))
 }
 
 pub async fn loan_book(
     State(library): State<Arc<Library>>,
     ApiJson(request): ApiJson<LoanRequest>,
 ) -> Result<(StatusCode, Json<Loan>), ApiError> {
-    let loan = library.loan(request.book_id, request.member_id, Zoned::now().date())?;
+    let loan = library
+        .loan(request.book_id, request.member_id, Zoned::now().date())
+        .await?;
     Ok((StatusCode::CREATED, Json(loan)))
 }
 
@@ -169,7 +189,7 @@ pub async fn return_loan(
     State(library): State<Arc<Library>>,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Loan>, ApiError> {
-    Ok(Json(library.return_loan(id, Zoned::now().date())?))
+    Ok(Json(library.return_loan(id, Zoned::now().date()).await?))
 }
 
 #[cfg(test)]

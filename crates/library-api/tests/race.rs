@@ -20,6 +20,7 @@ async fn loan_request_race_test() {
             publisher: "Ace".to_string(),
             genre: Genre::Mystery,
         })
+        .await
         .expect("book should be added");
 
     let mut handles = Vec::with_capacity(workers);
@@ -29,12 +30,13 @@ async fn loan_request_race_test() {
                 email: format!("member{i}@example.com"),
                 name: format!("Member {i}"),
             })
+            .await
             .expect("member should be added");
         let state = Arc::clone(&state);
         let barrier = Arc::clone(&barrier);
         handles.push(tokio::spawn(async move {
             barrier.wait().await;
-            state.loan(book_id, member_id, today)
+            state.loan(book_id, member_id, today).await
         }));
     }
 
@@ -49,5 +51,5 @@ async fn loan_request_race_test() {
 
     assert_eq!(successes, 1, "exactly one loan should succeed");
     assert_eq!(failures, workers - 1);
-    assert!(!state.is_book_available(book_id));
+    assert!(!state.is_book_available(book_id).await.unwrap());
 }

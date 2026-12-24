@@ -34,7 +34,9 @@ impl From<LibraryError> for ApiError {
             | LibraryError::InvalidPageCount
             | LibraryError::InvalidIsbn(_)
             | LibraryError::TitleTooLong => StatusCode::UNPROCESSABLE_ENTITY,
-            LibraryError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            LibraryError::Json(_) | LibraryError::StorageFailed => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
             eprintln!("internal error: {value}");

@@ -30,6 +30,8 @@ pub enum LibraryError {
     MemberHasLoans(i64),
     /// Another member already uses this email.
     EmailAlreadyUsed(String),
+    /// Database failure
+    StorageFailed,
 }
 
 impl fmt::Display for LibraryError {
@@ -51,6 +53,7 @@ impl fmt::Display for LibraryError {
             Self::MemberNotFound(id) => write!(f, "no member with id {id}"),
             Self::MemberHasLoans(id) => write!(f, "member {id} still has books on loan"),
             Self::EmailAlreadyUsed(email) => write!(f, "email '{email}' is already in use"),
+            Self::StorageFailed => write!(f, "the store failed"),
         }
     }
 }
