@@ -13,7 +13,7 @@ use super::{
 };
 
 /// How many books a member can have on loan at once.
-const MAX_LOANS_PER_MEMBER: usize = 3;
+pub const MAX_LOANS_PER_MEMBER: usize = 3;
 
 /// The library's data, also used as its JSON representation.
 #[derive(Debug, Serialize, Deserialize)]

@@ -1,8 +1,8 @@
-use library_api::api::router;
+use library_api::{PgStore, api::router};
 
 use std::{env::VarError, sync::Arc};
 
-use library_api::Library;
+// use library_api::Library;
 use tokio::signal;
 
 #[tokio::main]
@@ -14,7 +14,12 @@ async fn main() {
         )
         .init();
 
-    let app = router(Arc::new(Library::new()));
+    let db_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let store = PgStore::new(&db_url)
+        .await
+        .expect("failed to connect to the database");
+
+    let app = router(Arc::new(store));
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()))
         .await

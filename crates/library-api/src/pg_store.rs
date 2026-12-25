@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::civil::Date;
-use sqlx::{FromRow, PgPool, postgres::PgPoolOptions};
+use jiff_sqlx::ToSqlx;
+use sqlx::{FromRow, PgConnection, PgPool, postgres::PgPoolOptions};
 
 use crate::Book;
 use crate::BookDraft;
@@ -11,6 +12,7 @@ use crate::Genre;
 use crate::Loan;
 use crate::Member;
 use crate::MemberDraft;
+use crate::store::MAX_LOANS_PER_MEMBER;
 use crate::{LibraryStore, error::LibraryError};
 
 pub struct PgStore {
@@ -24,6 +26,11 @@ impl PgStore {
             .acquire_timeout(Duration::from_secs(3))
             .connect(db_url)
             .await?;
+
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .map_err(sqlx::Error::from)?;
 
         Ok(Self { pool })
     }
@@ -71,6 +78,84 @@ impl TryFrom<BookRow> for Book {
             })?,
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+struct LoanRow {
+    id: i64,
+    book_id: i64,
+    member_id: i64,
+    lent_date: jiff_sqlx::Date,
+    /// `None` means the book is still out.
+    returned_on: Option<jiff_sqlx::Date>,
+}
+
+impl From<LoanRow> for Loan {
+    fn from(row: LoanRow) -> Self {
+        Self {
+            id: row.id,
+            book_id: row.book_id,
+            member_id: row.member_id,
+            lent_date: row.lent_date.to_jiff(),
+            returned_on: row.returned_on.map(|d| d.to_jiff()),
+        }
+    }
+}
+
+/// Locks the live member row until the caller's transaction ends.
+async fn lock_live_member(conn: &mut PgConnection, id: i64) -> Result<(), LibraryError> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM members
+         WHERE id = $1 AND archived_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .map(|_| ())
+    .ok_or(LibraryError::MemberNotFound(id))
+}
+
+/// Locks the live book row until the caller's transaction ends.
+async fn lock_live_book(conn: &mut PgConnection, id: i64) -> Result<(), LibraryError> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM books
+         WHERE id = $1 AND archived_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .map(|_| ())
+    .ok_or(LibraryError::BookNotFound(id))
+}
+
+/// Call only after locking the book row.
+async fn book_is_out(conn: &mut PgConnection, book_id: i64) -> Result<bool, LibraryError> {
+    let out = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM loans
+             WHERE book_id = $1 AND returned_on IS NULL
+         )",
+    )
+    .bind(book_id)
+    .fetch_one(conn)
+    .await?;
+
+    Ok(out)
+}
+
+/// Call only after locking the member row.
+async fn open_loan_count(conn: &mut PgConnection, member_id: i64) -> Result<i64, LibraryError> {
+    let count = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM loans
+         WHERE member_id = $1 AND returned_on IS NULL",
+    )
+    .bind(member_id)
+    .fetch_one(conn)
+    .await?;
+
+    Ok(count)
 }
 
 #[async_trait]
@@ -160,41 +245,28 @@ impl LibraryStore for PgStore {
     }
 
     async fn delete_book(&self, id: i64) -> Result<Book, LibraryError> {
-        let archived = sqlx::query_as::<_, BookRow>(
+        let mut tx = self.pool.begin().await?;
+
+        lock_live_book(&mut tx, id).await?;
+
+        if book_is_out(&mut tx, id).await? {
+            return Err(LibraryError::BookAlreadyLoaned(id));
+        }
+
+        let row = sqlx::query_as::<_, BookRow>(
             "UPDATE books
              SET archived_at = CURRENT_TIMESTAMP
              WHERE id = $1
-               AND archived_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM loans
-                   WHERE loans.book_id = books.id
-                     AND loans.returned_on IS NULL
-               )
              RETURNING *",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
 
-        if let Some(book) = archived {
-            return Book::try_from(book);
-        }
+        let book = Book::try_from(row)?;
+        tx.commit().await?;
 
-        let is_live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT 1 FROM books
-                 WHERE id = $1 AND archived_at IS NULL
-             )",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        if is_live {
-            Err(LibraryError::BookAlreadyLoaned(id))
-        } else {
-            Err(LibraryError::BookNotFound(id))
-        }
+        Ok(book)
     }
 
     async fn loan(
@@ -203,15 +275,81 @@ impl LibraryStore for PgStore {
         member_id: i64,
         now_date: Date,
     ) -> Result<Loan, LibraryError> {
-        todo!()
+        let mut tx = self.pool.begin().await?;
+
+        lock_live_member(&mut tx, member_id).await?;
+        lock_live_book(&mut tx, book_id).await?;
+
+        if book_is_out(&mut tx, book_id).await? {
+            return Err(LibraryError::BookAlreadyLoaned(book_id));
+        }
+
+        if open_loan_count(&mut tx, member_id).await? >= MAX_LOANS_PER_MEMBER as i64 {
+            return Err(LibraryError::LoanLimitReached(member_id));
+        }
+
+        let row = sqlx::query_as::<_, LoanRow>(
+            "INSERT INTO loans (book_id, member_id, lent_date)
+             VALUES ($1, $2, $3)
+             RETURNING *",
+        )
+        .bind(book_id)
+        .bind(member_id)
+        .bind(now_date.to_sqlx())
+        .fetch_one(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(row.into())
     }
 
     async fn return_loan(&self, loan_id: i64, now_date: Date) -> Result<Loan, LibraryError> {
-        todo!()
+        let returned = sqlx::query_as::<_, LoanRow>(
+            "UPDATE loans
+             SET returned_on = $2
+             WHERE id = $1 AND returned_on IS NULL
+             RETURNING *",
+        )
+        .bind(loan_id)
+        .bind(now_date.to_sqlx())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some(row) = returned {
+            return Ok(row.into());
+        }
+
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM loans WHERE id = $1)")
+            .bind(loan_id)
+            .fetch_one(&self.pool)
+            .await?;
+
+        if exists {
+            Err(LibraryError::LoanAlreadyReturned(loan_id))
+        } else {
+            Err(LibraryError::LoanNotFound(loan_id))
+        }
     }
 
     async fn loans_of(&self, member_id: i64) -> Result<Vec<Book>, LibraryError> {
-        todo!()
+        if self.get_member(member_id).await?.is_none() {
+            return Err(LibraryError::MemberNotFound(member_id));
+        }
+
+        let rows = sqlx::query_as::<_, BookRow>(
+            "SELECT books.*
+             FROM loans
+             JOIN books ON books.id = loans.book_id
+             WHERE loans.member_id = $1
+               AND loans.returned_on IS NULL
+             ORDER BY loans.id",
+        )
+        .bind(member_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter().map(Book::try_from).collect()
     }
 
     async fn add_member(&self, draft: MemberDraft) -> Result<i64, LibraryError> {
@@ -252,41 +390,27 @@ impl LibraryStore for PgStore {
     }
 
     async fn delete_member(&self, id: i64) -> Result<Member, LibraryError> {
-        let archived = sqlx::query_as::<_, Member>(
+        let mut tx = self.pool.begin().await?;
+
+        lock_live_member(&mut tx, id).await?;
+
+        if open_loan_count(&mut tx, id).await? > 0 {
+            return Err(LibraryError::MemberHasLoans(id));
+        }
+
+        let member = sqlx::query_as::<_, Member>(
             "UPDATE members
-            SET archived_at = CURRENT_TIMESTAMP
-            WHERE id = $1
-                AND archived_at IS NULL
-                AND NOT EXISTS (
-                    SELECT 1 FROM loans
-                    WHERE loans.member_id = members.id
-                        AND loans.returned_on IS NULL
-                )
-            RETURNING *",
+             SET archived_at = CURRENT_TIMESTAMP
+             WHERE id = $1
+             RETURNING *",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
 
-        if let Some(member) = archived {
-            return Ok(member);
-        }
+        tx.commit().await?;
 
-        let is_live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM members
-                WHERE id = $1 AND archived_at IS NULL
-            )",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        if is_live {
-            Err(LibraryError::MemberHasLoans(id))
-        } else {
-            Err(LibraryError::MemberNotFound(id))
-        }
+        Ok(member)
     }
 
     async fn get_all_members(&self) -> Result<Vec<Member>, LibraryError> {
@@ -303,7 +427,17 @@ impl LibraryStore for PgStore {
     }
 
     async fn overdue_loans(&self, today: Date) -> Result<Vec<Loan>, LibraryError> {
-        todo!()
+        let rows = sqlx::query_as::<_, LoanRow>(
+            "SELECT * FROM loans WHERE returned_on IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(Loan::from)
+            .filter(|loan| loan.is_overdue(today))
+            .collect())
     }
 
     async fn get_available_book_ids(&self) -> Result<Vec<i64>, LibraryError> {
@@ -323,14 +457,29 @@ impl LibraryStore for PgStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::date;
 
     type TestResult = Result<(), LibraryError>;
+
+    const DAY: Date = date(2026, 1, 10);
 
     const ISBN_A: u64 = 9780306406157;
     const ISBN_B: u64 = 9780134685991;
     const ISBN_C: u64 = 9781593278281;
 
     const MISSING_ID: i64 = 999_999;
+
+    /// A distinct ISBN-13 with a valid check digit for each `n`.
+    fn isbn(n: u64) -> u64 {
+        let body = 978_000_000_000 + n;
+        let sum: u64 = (0..12u32)
+            .map(|i| {
+                let digit = body / 10u64.pow(i) % 10;
+                if i % 2 == 0 { digit * 3 } else { digit }
+            })
+            .sum();
+        body * 10 + (10 - sum % 10) % 10
+    }
 
     fn draft(isbn: u64, title: &str) -> BookDraft {
         BookDraft {
@@ -360,6 +509,12 @@ mod tests {
             publisher: None,
             genre: None,
         }
+    }
+
+    async fn book_and_member(store: &PgStore) -> Result<(i64, i64), LibraryError> {
+        let book_id = store.add_book(draft(ISBN_A, "Dune")).await?;
+        let member_id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+        Ok((book_id, member_id))
     }
 
     /// Plain SQL, because the loan methods don't exist yet.
@@ -561,6 +716,192 @@ mod tests {
             store.get_member(member_id).await?.is_some(),
             "member must stay live"
         );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn loan_then_return_round_trip(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, member_id) = book_and_member(&store).await?;
+
+        let loan = store.loan(book_id, member_id, DAY).await?;
+        assert_eq!(loan.book_id, book_id);
+        assert_eq!(loan.member_id, member_id);
+        assert_eq!(loan.lent_date, DAY);
+        assert_eq!(loan.returned_on, None);
+
+        let held = store.loans_of(member_id).await?;
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].id, book_id);
+        assert!(store.get_available_book_ids().await?.is_empty());
+
+        let back_on = date(2026, 1, 15);
+        let returned = store.return_loan(loan.id, back_on).await?;
+        assert_eq!(returned.id, loan.id);
+        assert_eq!(returned.returned_on, Some(back_on));
+
+        assert!(store.loans_of(member_id).await?.is_empty());
+        assert_eq!(store.get_available_book_ids().await?, vec![book_id]);
+
+        store.loan(book_id, member_id, back_on).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn loan_rejects_missing_or_archived_member(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, member_id) = book_and_member(&store).await?;
+        store.delete_member(member_id).await?;
+
+        let missing = store.loan(book_id, MISSING_ID, DAY).await;
+        let archived = store.loan(book_id, member_id, DAY).await;
+
+        assert!(matches!(
+            missing,
+            Err(LibraryError::MemberNotFound(MISSING_ID))
+        ));
+        assert!(matches!(archived, Err(LibraryError::MemberNotFound(e)) if e == member_id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn loan_rejects_missing_or_archived_book(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, member_id) = book_and_member(&store).await?;
+        store.delete_book(book_id).await?;
+
+        let missing = store.loan(MISSING_ID, member_id, DAY).await;
+        let archived = store.loan(book_id, member_id, DAY).await;
+
+        assert!(matches!(
+            missing,
+            Err(LibraryError::BookNotFound(MISSING_ID))
+        ));
+        assert!(matches!(archived, Err(LibraryError::BookNotFound(e)) if e == book_id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn book_already_out_cannot_be_loaned(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, ana) = book_and_member(&store).await?;
+        let bob = store.add_member(member_draft("Bob", "bob@x.com")).await?;
+        store.loan(book_id, ana, DAY).await?;
+
+        let second = store.loan(book_id, bob, DAY).await;
+
+        assert!(matches!(second, Err(LibraryError::BookAlreadyLoaned(e)) if e == book_id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn loan_limit_is_enforced(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let member_id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+        let max = MAX_LOANS_PER_MEMBER as u64;
+
+        for n in 0..max {
+            let book_id = store.add_book(draft(isbn(n), "Book")).await?;
+            store.loan(book_id, member_id, DAY).await?;
+        }
+        let extra = store.add_book(draft(isbn(max), "Extra")).await?;
+
+        let refused = store.loan(extra, member_id, DAY).await;
+
+        assert!(matches!(refused, Err(LibraryError::LoanLimitReached(_))));
+        assert_eq!(store.loans_of(member_id).await?.len() as u64, max);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn simultaneous_loans_of_one_book_succeed_once(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, ana) = book_and_member(&store).await?;
+        let bob = store.add_member(member_draft("Bob", "bob@x.com")).await?;
+
+        let (a, b) = tokio::join!(store.loan(book_id, ana, DAY), store.loan(book_id, bob, DAY),);
+
+        assert_ne!(a.is_ok(), b.is_ok(), "exactly one loan must succeed");
+        let loser = if a.is_err() { a } else { b };
+        assert!(matches!(loser, Err(LibraryError::BookAlreadyLoaned(e)) if e == book_id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn missing_and_returned_loans_give_different_errors(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, member_id) = book_and_member(&store).await?;
+        let loan = store.loan(book_id, member_id, DAY).await?;
+        store.return_loan(loan.id, DAY).await?;
+
+        let missing = store.return_loan(MISSING_ID, DAY).await;
+        let again = store.return_loan(loan.id, DAY).await;
+
+        assert!(matches!(
+            missing,
+            Err(LibraryError::LoanNotFound(MISSING_ID))
+        ));
+        assert!(matches!(again, Err(LibraryError::LoanAlreadyReturned(e)) if e == loan.id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn simultaneous_returns_succeed_once(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let (book_id, member_id) = book_and_member(&store).await?;
+        let loan = store.loan(book_id, member_id, DAY).await?;
+
+        let (a, b) = tokio::join!(
+            store.return_loan(loan.id, DAY),
+            store.return_loan(loan.id, DAY),
+        );
+
+        assert_ne!(a.is_ok(), b.is_ok(), "exactly one return must succeed");
+        let loser = if a.is_err() { a } else { b };
+        assert!(matches!(loser, Err(LibraryError::LoanAlreadyReturned(e)) if e == loan.id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn loans_of_rejects_missing_or_archived_member(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+        store.delete_member(id).await?;
+
+        let missing = store.loans_of(MISSING_ID).await;
+        let archived = store.loans_of(id).await;
+
+        assert!(matches!(
+            missing,
+            Err(LibraryError::MemberNotFound(MISSING_ID))
+        ));
+        assert!(matches!(archived, Err(LibraryError::MemberNotFound(e)) if e == id));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn overdue_lists_only_old_open_loans(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let member_id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+        let a = store.add_book(draft(ISBN_A, "A")).await?;
+        let b = store.add_book(draft(ISBN_B, "B")).await?;
+        let c = store.add_book(draft(ISBN_C, "C")).await?;
+        let long_ago = date(2020, 1, 1);
+
+        // Return the first one straight away to stay clear of the loan limit.
+        let returned = store.loan(a, member_id, long_ago).await?;
+        store.return_loan(returned.id, DAY).await?;
+        let old = store.loan(b, member_id, long_ago).await?;
+        store.loan(c, member_id, DAY).await?;
+
+        let ids: Vec<i64> = store
+            .overdue_loans(DAY)
+            .await?
+            .iter()
+            .map(|l| l.id)
+            .collect();
+
+        assert_eq!(ids, vec![old.id]);
         Ok(())
     }
 }

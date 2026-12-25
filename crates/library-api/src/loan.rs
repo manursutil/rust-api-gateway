@@ -1,10 +1,11 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+use sqlx::prelude::FromRow;
 
 const LOAN_DAYS: i32 = 15; // day 15 does NOT count as overdue
 
 /// A book lent to a member. Kept after the return as history.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, FromRow)]
 pub struct Loan {
     pub id: i64,
     pub book_id: i64,

@@ -10,7 +10,7 @@ fail=0
 check() {
   local name=$1 expected=$2 method=$3 path=$4 payload=${5-}
   local args=(-s -X "$method" -w '\n%{http_code}')
-  local response status body
+  local response status
 
   if [[ -n $payload ]]; then
     args+=(-H 'Content-Type: application/json' -d "$payload")
@@ -64,7 +64,8 @@ fi
 
 check "health"       200 GET  /health
 check "add a book"   201 POST /books "$dune"
-check "get it back"  200 GET  /books/1
+id=${body//[^0-9]/}
+check "get it back"  200 GET  "/books/$id"
 
 echo
 echo "$pass passed, $fail failed"
