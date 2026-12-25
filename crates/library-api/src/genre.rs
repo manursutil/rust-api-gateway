@@ -18,10 +18,10 @@ pub enum Genre {
     Poetry,
 }
 
-impl TryFrom<&str> for Genre {
-    type Error = LibraryError;
+impl core::str::FromStr for Genre {
+    type Err = LibraryError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "fantasy" => Ok(Self::Fantasy),
             "science-fiction" => Ok(Self::ScienceFiction),
@@ -43,7 +43,7 @@ impl TryFrom<String> for Genre {
     type Error = LibraryError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        value.parse()
     }
 }
 
@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn rejects_invalid_genre() {
         assert!(matches!(
-            Genre::try_from("nope"),
+            "nope".parse::<Genre>(),
             Err(LibraryError::InvalidGenre(genre)) if genre == "nope"
         ));
     }
@@ -95,7 +95,8 @@ mod tests {
     fn genre_round_trips_through_string() {
         for genre in ALL_GENRES {
             let name = String::from(genre);
-            let parsed = Genre::try_from(name.as_str())
+            let parsed = name
+                .parse::<Genre>()
                 .unwrap_or_else(|_| panic!("failed to parse {name:?} back into {genre:?}"));
 
             assert_eq!(parsed, genre);

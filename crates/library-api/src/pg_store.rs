@@ -70,7 +70,7 @@ impl TryFrom<BookRow> for Book {
                 })
             })?,
             publisher: row.publisher,
-            genre: Genre::try_from(row.genre.as_str()).map_err(|e| {
+            genre: row.genre.parse::<Genre>().map_err(|e| {
                 LibraryError::StorageFailed(sqlx::Error::ColumnDecode {
                     index: "genre".into(),
                     source: e.into(),
