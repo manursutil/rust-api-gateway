@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use sqlx::prelude::FromRow;
 
 use super::error::LibraryError;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, FromRow)]
 pub struct Member {
     pub id: i64,
     pub email: String,
@@ -23,6 +24,12 @@ impl MemberDraft {
                 return Err(LibraryError::EmptyField(name));
             }
         }
+        if self.email.chars().count() > 254 {
+            return Err(LibraryError::TooLong("email"));
+        }
+        if self.name.chars().count() > 254 {
+            return Err(LibraryError::TooLong("name"));
+        }
         Ok(())
     }
 
@@ -39,6 +46,11 @@ impl MemberDraft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn email_with_char_count(count: usize) -> String {
+        let domain = "@example.com";
+        format!("{}{domain}", "é".repeat(count - domain.len()))
+    }
 
     fn member_draft(name: &str, email: &str) -> MemberDraft {
         MemberDraft {
@@ -74,5 +86,36 @@ mod tests {
         let error = serde_json::from_value::<MemberDraft>(json!({ "email": "ana@example.com" }))
             .unwrap_err();
         assert!(error.to_string().contains("missing field `name`"));
+    }
+
+    #[test]
+    fn rejects_name_too_long() {
+        let name = "a".repeat(255);
+        assert!(matches!(
+            member_draft(&name, "ana@example.com").validate(),
+            Err(LibraryError::TooLong("name"))
+        ));
+    }
+
+    #[test]
+    fn rejects_email_too_long() {
+        let email = email_with_char_count(255);
+        assert!(matches!(
+            member_draft("Ana", &email).validate(),
+            Err(LibraryError::TooLong("email"))
+        ));
+    }
+
+    #[test]
+    fn name_at_char_length_is_ok() {
+        // 254 chars but 508 bytes: fails if the limit is ever checked with `len()`.
+        let name = "é".repeat(254);
+        assert!(member_draft(&name, "ana@example.com").validate().is_ok());
+    }
+
+    #[test]
+    fn email_at_char_length_is_ok() {
+        let email = email_with_char_count(254);
+        assert!(member_draft("Ana", &email).validate().is_ok());
     }
 }

@@ -215,19 +215,91 @@ impl LibraryStore for PgStore {
     }
 
     async fn add_member(&self, draft: MemberDraft) -> Result<i64, LibraryError> {
-        todo!()
+        draft.validate()?;
+        let email = draft.email.trim();
+
+        let id = sqlx::query_scalar(
+            "INSERT INTO members (email, name)
+            VALUES ($1, $2)
+            RETURNING id",
+        )
+        .bind(email)
+        .bind(draft.name)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| match e.as_database_error() {
+            Some(db) if db.is_unique_violation() => {
+                LibraryError::EmailAlreadyUsed(email.to_string())
+            }
+            _ => LibraryError::StorageFailed(e),
+        })?;
+
+        Ok(id)
     }
 
     async fn get_member(&self, id: i64) -> Result<Option<Member>, LibraryError> {
-        todo!()
+        let row = sqlx::query_as::<_, Member>(
+            "SELECT * FROM members WHERE id = $1 AND archived_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        match row {
+            Some(member) => Ok(Some(member)),
+            None => Ok(None),
+        }
     }
 
     async fn delete_member(&self, id: i64) -> Result<Member, LibraryError> {
-        todo!()
+        let archived = sqlx::query_as::<_, Member>(
+            "UPDATE members
+            SET archived_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+                AND archived_at IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM loans
+                    WHERE loans.member_id = members.id
+                        AND loans.returned_on IS NULL
+                )
+            RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some(member) = archived {
+            return Ok(member);
+        }
+
+        let is_live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM members
+                WHERE id = $1 AND archived_at IS NULL
+            )",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        if is_live {
+            Err(LibraryError::MemberHasLoans(id))
+        } else {
+            Err(LibraryError::MemberNotFound(id))
+        }
     }
 
     async fn get_all_members(&self) -> Result<Vec<Member>, LibraryError> {
-        todo!()
+        let members = sqlx::query_as::<_, Member>(
+            "SELECT *
+            FROM members
+            WHERE archived_at IS NULL
+            ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(members)
     }
 
     async fn overdue_loans(&self, today: Date) -> Result<Vec<Loan>, LibraryError> {
@@ -272,6 +344,13 @@ mod tests {
         }
     }
 
+    fn member_draft(name: &str, email: &str) -> MemberDraft {
+        MemberDraft {
+            name: name.to_string(),
+            email: email.to_string(),
+        }
+    }
+
     fn title_patch(title: &str) -> BookPatch {
         BookPatch {
             title: Some(title.to_string()),
@@ -283,8 +362,9 @@ mod tests {
         }
     }
 
-    /// Plain SQL, because the member and loan methods don't exist yet.
-    async fn insert_open_loan(pool: &PgPool, book_id: i64) -> TestResult {
+    /// Plain SQL, because the loan methods don't exist yet.
+    /// Returns the id of the member who holds the loan.
+    async fn insert_open_loan(pool: &PgPool, book_id: i64) -> Result<i64, LibraryError> {
         let member_id: i64 = sqlx::query_scalar(
             "INSERT INTO members (name, email)
              VALUES ('Ada', 'ada@example.com')
@@ -302,7 +382,7 @@ mod tests {
         .execute(pool)
         .await?;
 
-        Ok(())
+        Ok(member_id)
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -411,6 +491,76 @@ mod tests {
 
         assert!(matches!(deleted, Err(LibraryError::BookAlreadyLoaned(e)) if e == id));
         assert!(store.get_book(id).await?.is_some(), "book must stay live");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn add_then_get_returns_the_member(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let expected = MemberDraft {
+            email: "ana@x.com".to_string(),
+            name: "ana".to_string(),
+        };
+
+        let id = store
+            .add_member(MemberDraft {
+                email: "ana@x.com".to_string(),
+                name: "ana".to_string(),
+            })
+            .await?;
+        let member = store.get_member(id).await?.expect("member should exist");
+
+        assert_eq!(member.id, id);
+        assert_eq!(member.name, expected.name);
+        assert_eq!(member.email, expected.email);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn same_email_with_spaces_and_uppercase_is_rejected(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        store.add_member(member_draft("Ana", "ana@x.com")).await?;
+
+        let second = store
+            .add_member(member_draft("Ana", "   anA@x.com   "))
+            .await;
+
+        assert!(matches!(second, Err(LibraryError::EmailAlreadyUsed(e)) if e == "anA@x.com"));
+        assert_eq!(store.get_all_members().await?.len(), 1);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn archived_member_email_can_be_reused(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let old_id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+        store.delete_member(old_id).await?;
+
+        let new_id = store.add_member(member_draft("Ana", "ana@x.com")).await?;
+
+        assert_ne!(new_id, old_id);
+        assert!(store.get_member(old_id).await?.is_none());
+        let member = store
+            .get_member(new_id)
+            .await?
+            .expect("member should exist");
+        assert_eq!(member.email, "ana@x.com");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn deleting_member_with_open_loan_is_rejected(pool: PgPool) -> TestResult {
+        let store = PgStore { pool };
+        let book_id = store.add_book(draft(ISBN_A, "Dune")).await?;
+        let member_id = insert_open_loan(&store.pool, book_id).await?;
+
+        let deleted = store.delete_member(member_id).await;
+
+        assert!(matches!(deleted, Err(LibraryError::MemberHasLoans(e)) if e == member_id));
+        assert!(
+            store.get_member(member_id).await?.is_some(),
+            "member must stay live"
+        );
         Ok(())
     }
 }

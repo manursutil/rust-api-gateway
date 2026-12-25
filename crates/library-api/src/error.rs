@@ -6,6 +6,8 @@ pub enum LibraryError {
     InvalidGenre(String),
     /// A required text field is empty. Holds the field name.
     EmptyField(&'static str),
+    /// A required text field is too long.
+    TooLong(&'static str),
     /// The book has zero pages.
     InvalidPageCount,
     /// Book title too long
@@ -39,6 +41,7 @@ impl fmt::Display for LibraryError {
         match self {
             Self::InvalidGenre(value) => write!(f, "'{value}' is not a valid genre"),
             Self::EmptyField(field) => write!(f, "{field} must not be empty"),
+            Self::TooLong(field) => write!(f, "{field} is too long"),
             Self::InvalidPageCount => write!(f, "page count must be greater than zero"),
             Self::TitleTooLong => write!(f, "title must not be longer than 50 bytes"),
             Self::Json(error) => write!(f, "JSON error: {error}"),

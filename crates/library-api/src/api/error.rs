@@ -33,7 +33,8 @@ impl From<LibraryError> for ApiError {
             | LibraryError::EmptyField(_)
             | LibraryError::InvalidPageCount
             | LibraryError::InvalidIsbn(_)
-            | LibraryError::TitleTooLong => StatusCode::UNPROCESSABLE_ENTITY,
+            | LibraryError::TitleTooLong
+            | LibraryError::TooLong(_) => StatusCode::UNPROCESSABLE_ENTITY,
             LibraryError::Json(_) | LibraryError::StorageFailed(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
