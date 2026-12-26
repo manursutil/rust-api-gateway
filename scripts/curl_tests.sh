@@ -35,6 +35,13 @@ dune='{"isbn":9780441172719,"title":"Dune","author":"Frank Herbert","language":"
 
 # Start the API with cargo run
 
+# The API reads DATABASE_URL from the environment, not from .env
+if [[ -f .env ]]; then
+  set -a
+  source .env
+  set +a
+fi
+
 cargo build || exit 1
 
 cargo run > server.log 2>&1 &

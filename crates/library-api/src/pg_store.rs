@@ -458,6 +458,8 @@ impl LibraryStore for PgStore {
 mod tests {
     use super::*;
     use jiff::civil::date;
+    use sqlx::postgres::PgConnectOptions;
+    use std::sync::Arc;
 
     type TestResult = Result<(), LibraryError>;
 
@@ -902,6 +904,120 @@ mod tests {
             .collect();
 
         assert_eq!(ids, vec![old.id]);
+        Ok(())
+    }
+
+    /// Two stores with their own pools stand in for two copies of the API.
+    async fn two_stores(
+        pool_opts: PgPoolOptions,
+        connect_opts: PgConnectOptions,
+    ) -> Result<[Arc<PgStore>; 2], LibraryError> {
+        let pool_a = pool_opts.clone().connect_with(connect_opts.clone()).await?;
+        let pool_b = pool_opts.connect_with(connect_opts).await?;
+
+        // Open every connection now. Opening one takes longer than a loan, so
+        // otherwise the requests would run almost one by one and never race.
+        for pool in [&pool_a, &pool_b] {
+            let mut open = Vec::new();
+            for _ in 0..pool.options().get_max_connections() {
+                open.push(pool.acquire().await?);
+            }
+        }
+
+        Ok([
+            Arc::new(PgStore { pool: pool_a }),
+            Arc::new(PgStore { pool: pool_b }),
+        ])
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn fifty_members_racing_through_two_stores_get_one_loan(
+        pool_opts: PgPoolOptions,
+        connect_opts: PgConnectOptions,
+    ) -> TestResult {
+        const MEMBERS: usize = 50;
+
+        let stores = two_stores(pool_opts, connect_opts).await?;
+
+        let book_id = stores[0].add_book(draft(ISBN_A, "Dune")).await?;
+        let mut member_ids = Vec::with_capacity(MEMBERS);
+        for i in 0..MEMBERS {
+            let member = member_draft(&format!("Member {i}"), &format!("member{i}@x.com"));
+            member_ids.push(stores[0].add_member(member).await?);
+        }
+
+        let mut handles = Vec::with_capacity(MEMBERS);
+        for (i, member_id) in member_ids.into_iter().enumerate() {
+            let store = Arc::clone(&stores[i % stores.len()]);
+            handles.push(tokio::spawn(async move {
+                store.loan(book_id, member_id, DAY).await
+            }));
+        }
+
+        let mut loaned = 0;
+        let mut refused = 0;
+        for handle in handles {
+            match handle.await.expect("task panicked") {
+                Ok(_) => loaned += 1,
+                Err(LibraryError::BookAlreadyLoaned(id)) if id == book_id => refused += 1,
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+
+        assert_eq!(loaned, 1, "exactly one loan must succeed");
+        assert_eq!(refused, MEMBERS - 1);
+
+        for store in &stores {
+            store.pool.close().await;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn one_member_racing_for_ten_books_stops_at_the_loan_limit(
+        pool_opts: PgPoolOptions,
+        connect_opts: PgConnectOptions,
+    ) -> TestResult {
+        const BOOKS: usize = 10;
+
+        let stores = two_stores(pool_opts, connect_opts).await?;
+
+        let member_id = stores[0]
+            .add_member(member_draft("Ana", "ana@x.com"))
+            .await?;
+        let mut book_ids = Vec::with_capacity(BOOKS);
+        for n in 0..BOOKS {
+            book_ids.push(stores[0].add_book(draft(isbn(n as u64), "Book")).await?);
+        }
+
+        let mut handles = Vec::with_capacity(BOOKS);
+        for (i, book_id) in book_ids.into_iter().enumerate() {
+            let store = Arc::clone(&stores[i % stores.len()]);
+            handles.push(tokio::spawn(async move {
+                store.loan(book_id, member_id, DAY).await
+            }));
+        }
+
+        let mut loaned = 0;
+        let mut refused = 0;
+        for handle in handles {
+            match handle.await.expect("task panicked") {
+                Ok(_) => loaned += 1,
+                Err(LibraryError::LoanLimitReached(id)) if id == member_id => refused += 1,
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+
+        assert_eq!(loaned, MAX_LOANS_PER_MEMBER);
+        assert_eq!(refused, BOOKS - MAX_LOANS_PER_MEMBER);
+        assert_eq!(
+            stores[0].loans_of(member_id).await?.len(),
+            MAX_LOANS_PER_MEMBER
+        );
+
+        for store in &stores {
+            store.pool.close().await;
+        }
         Ok(())
     }
 }
