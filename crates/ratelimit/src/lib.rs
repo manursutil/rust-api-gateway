@@ -112,4 +112,29 @@ mod tests {
         limiter.check("a", t0);
         assert_eq!(limiter.check("b", t0), Decision::Allowed { remaining: 0 });
     }
+
+    #[test]
+    fn fixed_window_limitation_lets_119_requests_in_two_second_window() {
+        let limiter = FixedWindow::new(60, Duration::from_secs(60));
+        let t0 = Instant::now();
+
+        let before_reset = t0 + Duration::from_secs(59);
+        let at_reset = t0 + Duration::from_secs(60);
+
+        let mut burst = vec![before_reset; 59];
+        burst.extend(vec![at_reset; 60]);
+
+        assert_eq!(burst.len(), 119);
+        assert!(burst[118].duration_since(burst[0]) <= Duration::from_secs(2));
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 59 });
+        for (i, now) in burst.into_iter().enumerate() {
+            let decision = limiter.check("a", now);
+            assert!(
+                matches!(decision, Decision::Allowed { .. }),
+                "burst request {} was not allowed: {decision:?}",
+                i + 1
+            );
+        }
+    }
 }
