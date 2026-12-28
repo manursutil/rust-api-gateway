@@ -17,6 +17,18 @@ See [DESIGN.md](DESIGN.md) for the scope and open questions.
 - `POST /loans`
 - `POST /loans/{id}/return`
 
+## Rate limit
+
+Each client IP can make 60 requests per 60 seconds, counted together across all limited routes. The window is fixed. It starts with the client's first request and resets 60 seconds later.
+
+Over the limit, the server answers `429 Too Many Requests` with a `Retry-After` header (whole seconds until the window resets, rounded up) and this body:
+
+```json
+{"error":"too many requests"}
+```
+
+`GET /health` and unknown paths (404) are not limited.
+
 ## How to run
 
 You need Rust and Docker. Create a `.env` file in the repo root:

@@ -15,5 +15,6 @@ pub use genre::Genre;
 pub use loan::{Loan, LoanRequest};
 pub use member::{Member, MemberDraft};
 pub use pg_store::PgStore;
+pub use ratelimit::FixedWindow;
 pub use store::Library;
 pub use store::{LibraryStore, SharedStore};

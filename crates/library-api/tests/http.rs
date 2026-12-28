@@ -1,21 +1,35 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     Router,
     body::Body,
-    http::{Request, StatusCode},
+    extract::connect_info::MockConnectInfo,
+    http::{HeaderMap, Request, StatusCode, header::RETRY_AFTER},
 };
 use http_body_util::BodyExt;
-use library_api::{Library, api::router};
+use library_api::{FixedWindow, Library, api::router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 fn app() -> Router {
-    router(Arc::new(Library::new()))
+    app_with_limit(60)
 }
 
-/// Sends the body as is, so it can be invalid JSON.
-async fn send_raw(app: &Router, method: &str, uri: &str, body: String) -> (StatusCode, Value) {
+/// An app that allows `limit` requests per minute.
+fn app_with_limit(limit: u32) -> Router {
+    let limiter = Arc::new(FixedWindow::new(limit, Duration::from_secs(60)));
+    router(Arc::new(Library::new()), limiter)
+        .layer(MockConnectInfo(SocketAddr::from(([0, 0, 0, 0], 1337))))
+}
+
+async fn send_with_headers(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: String,
+) -> (StatusCode, HeaderMap, Value) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
@@ -24,8 +38,15 @@ async fn send_raw(app: &Router, method: &str, uri: &str, body: String) -> (Statu
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
+    let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, headers, json)
+}
+
+/// Sends the body as is, so it can be invalid JSON.
+async fn send_raw(app: &Router, method: &str, uri: &str, body: String) -> (StatusCode, Value) {
+    let (status, _, json) = send_with_headers(app, method, uri, body).await;
     (status, json)
 }
 
@@ -696,4 +717,33 @@ async fn pagination() {
         "invalid digit",
     )
     .await;
+}
+
+// rate limit
+
+#[tokio::test]
+async fn over_the_rate_limit() {
+    let app = app_with_limit(2);
+    for _ in 0..2 {
+        check_books(&app, "/books", 0, &[]).await;
+    }
+
+    let (status, headers, body) = send_with_headers(&app, "GET", "/books", String::new()).await;
+    assert_error(
+        (status, body),
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many requests",
+    );
+
+    let retry_after: u64 = headers
+        .get(RETRY_AFTER)
+        .expect("a Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .expect("Retry-After is in whole seconds");
+    assert!((1..=60).contains(&retry_after), "got {retry_after}");
+
+    // health is not rate limited
+    check_get(&app, "/health", json!({ "status": "ok" })).await;
 }

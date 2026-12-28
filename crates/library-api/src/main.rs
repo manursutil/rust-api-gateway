@@ -1,6 +1,7 @@
 use library_api::{PgStore, api::router};
+use ratelimit::FixedWindow;
 
-use std::{env::VarError, sync::Arc};
+use std::{env::VarError, net::SocketAddr, sync::Arc, time::Duration};
 
 // use library_api::Library;
 use tokio::signal;
@@ -19,16 +20,20 @@ async fn main() {
         .await
         .expect("failed to connect to the database");
 
-    let app = router(Arc::new(store));
+    let limiter = Arc::new(FixedWindow::new(60, Duration::from_secs(60)));
+    let app = router(Arc::new(store), limiter);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()))
         .await
         .unwrap();
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .unwrap();
 }
 
 fn port() -> u16 {

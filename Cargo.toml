@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.dependencies]
+ratelimit = { path = "crates/ratelimit" }
 axum = { version = "0.8", features = ["macros"] }
 serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
