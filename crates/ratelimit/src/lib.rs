@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -124,6 +124,50 @@ impl RateLimiter for TokenBucket {
     }
 }
 
+// Sliding window rate limiter
+
+pub struct SlidingLog {
+    limit: u32,
+    window: Duration,
+    logs: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl SlidingLog {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            logs: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RateLimiter for SlidingLog {
+    fn check(&self, key: &str, now: Instant) -> Decision {
+        let mut logs = self.logs.lock().unwrap();
+        let log = logs.entry(key.to_owned()).or_default();
+
+        while let Some(&oldest) = log.front() {
+            if now.duration_since(oldest) < self.window {
+                break;
+            }
+            log.pop_front();
+        }
+
+        if log.len() < self.limit as usize {
+            log.push_back(now);
+            Decision::Allowed {
+                remaining: self.limit - log.len() as u32,
+            }
+        } else {
+            let retry_after = log.front().map_or(self.window, |&oldest| {
+                self.window.saturating_sub(now.duration_since(oldest))
+            });
+            Decision::Limited { retry_after }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +237,73 @@ mod tests {
                 matches!(decision, Decision::Allowed { .. }),
                 "burst request {} was not allowed: {decision:?}",
                 i + 1
+            );
+        }
+    }
+
+    #[test]
+    fn sliding_log_counts_down_then_limits() {
+        let limiter = SlidingLog::new(2, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 1 });
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(4)),
+            Decision::Limited {
+                retry_after: Duration::from_secs(6)
+            }
+        );
+    }
+
+    #[test]
+    fn sliding_log_expires_oldest_entry_exactly_at_window() {
+        let limiter = SlidingLog::new(1, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW - Duration::from_millis(1)),
+            Decision::Limited {
+                retry_after: Duration::from_millis(1)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW),
+            Decision::Allowed { remaining: 0 }
+        );
+    }
+
+    #[test]
+    fn sliding_log_limits_traffic() {
+        let limiter = SlidingLog::new(60, Duration::from_secs(60));
+        let t0 = Instant::now();
+
+        let at_59s = t0 + Duration::from_secs(59);
+        let at_60s = t0 + Duration::from_secs(60);
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 59 });
+        for request in 1..=59 {
+            assert_eq!(
+                limiter.check("a", at_59s),
+                Decision::Allowed {
+                    remaining: 59 - request
+                },
+                "request {request} at 59s"
+            );
+        }
+
+        assert_eq!(
+            limiter.check("a", at_60s),
+            Decision::Allowed { remaining: 0 }
+        );
+        for request in 2..=60 {
+            assert_eq!(
+                limiter.check("a", at_60s),
+                Decision::Limited {
+                    retry_after: Duration::from_secs(59)
+                },
+                "request {request} at 60s"
             );
         }
     }
