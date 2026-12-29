@@ -82,6 +82,10 @@ pub struct TokenBucket {
 
 impl TokenBucket {
     pub fn new(capacity: u32, refill_rate: f64) -> Self {
+        if refill_rate <= 0.0 {
+            panic!("refill_rate cannot be 0 or lower");
+        }
+
         Self {
             capacity,
             refill_rate,
@@ -251,5 +255,11 @@ mod tests {
         limiter.check("a", t0);
 
         assert_eq!(limiter.check("b", t0), Decision::Allowed { remaining: 0 });
+    }
+
+    #[test]
+    #[should_panic]
+    fn dont_allow_zero_or_below_refill_rate() {
+        let _ = TokenBucket::new(1, 0.0);
     }
 }
