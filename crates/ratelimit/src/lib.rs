@@ -14,6 +14,8 @@ pub trait RateLimiter: Send + Sync {
     fn check(&self, key: &str, now: Instant) -> Decision;
 }
 
+// Fixed window rate limiter
+
 struct Window {
     started: Instant,
     count: u32,
@@ -65,6 +67,59 @@ impl RateLimiter for FixedWindow {
     }
 }
 
+// Token bucket rate limiter
+
+struct Bucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+pub struct TokenBucket {
+    capacity: u32,
+    refill_rate: f64, // tokens per second
+    buckets: Mutex<HashMap<String, Bucket>>,
+}
+
+impl TokenBucket {
+    pub fn new(capacity: u32, refill_rate: f64) -> Self {
+        Self {
+            capacity,
+            refill_rate,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RateLimiter for TokenBucket {
+    fn check(&self, key: &str, now: Instant) -> Decision {
+        let mut buckets = self.buckets.lock().unwrap();
+        let capacity = f64::from(self.capacity);
+
+        let bucket = buckets.entry(key.to_owned()).or_insert(Bucket {
+            tokens: capacity,
+            last_refill: now,
+        });
+
+        let elapsed = now
+            .saturating_duration_since(bucket.last_refill)
+            .as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * self.refill_rate).min(capacity);
+        bucket.last_refill = now;
+
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            Decision::Allowed {
+                remaining: bucket.tokens as u32,
+            }
+        } else {
+            let missing = 1.0 - bucket.tokens;
+            Decision::Limited {
+                retry_after: Duration::from_secs_f64(missing / self.refill_rate),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_independent() {
+    fn keys_are_independent_fixed_window() {
         let limiter = FixedWindow::new(1, WINDOW);
         let t0 = Instant::now();
 
@@ -136,5 +191,65 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn allows_bursts_then_limits() {
+        let limiter = TokenBucket::new(2, 2.0);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 1 });
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(
+            limiter.check("a", t0),
+            Decision::Limited {
+                retry_after: Duration::from_millis(500)
+            }
+        );
+    }
+
+    #[test]
+    fn keeps_partial_tokens_when_limited() {
+        let limiter = TokenBucket::new(1, 2.0);
+        let t0 = Instant::now();
+        limiter.check("a", t0);
+
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_millis(125)),
+            Decision::Limited {
+                retry_after: Duration::from_millis(375)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_millis(375)),
+            Decision::Limited {
+                retry_after: Duration::from_millis(125)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_millis(500)),
+            Decision::Allowed { remaining: 0 }
+        );
+    }
+
+    #[test]
+    fn never_exceeds_capacity() {
+        let limiter = TokenBucket::new(2, 2.0);
+        let t0 = Instant::now();
+        limiter.check("a", t0);
+
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(60)),
+            Decision::Allowed { remaining: 1 }
+        );
+    }
+
+    #[test]
+    fn keys_are_independent_token_bucket() {
+        let limiter = TokenBucket::new(1, 1.0);
+        let t0 = Instant::now();
+        limiter.check("a", t0);
+
+        assert_eq!(limiter.check("b", t0), Decision::Allowed { remaining: 0 });
     }
 }
