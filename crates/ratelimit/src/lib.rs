@@ -184,6 +184,10 @@ pub struct SlidingCounter {
 
 impl SlidingCounter {
     pub fn new(limit: u32, window: Duration) -> Self {
+        if window == Duration::ZERO {
+            panic!()
+        }
+
         Self {
             limit,
             window,
@@ -226,8 +230,15 @@ impl RateLimiter for SlidingCounter {
                 remaining: (limit - estimated - 1.0).max(0.0).floor() as u32,
             }
         } else {
+            let retry_after = if entry.current_count >= self.limit {
+                self.window - elapsed
+            } else {
+                let fraction =
+                    1.0 - f64::from(self.limit - entry.current_count) / f64::from(entry.prev_count);
+                self.window.mul_f64(fraction) - elapsed
+            };
             Decision::Limited {
-                retry_after: self.window - elapsed,
+                retry_after: retry_after + Duration::from_nanos(1),
             }
         }
     }
@@ -371,6 +382,186 @@ mod tests {
                 "request {request} at 60s"
             );
         }
+    }
+
+    #[test]
+    fn sliding_counter_counts_down_then_limits() {
+        let limiter = SlidingCounter::new(2, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 1 });
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(4)),
+            Decision::Limited {
+                retry_after: Duration::from_secs(6) + Duration::from_nanos(1)
+            }
+        );
+    }
+
+    #[test]
+    fn sliding_counter_weights_previous_window() {
+        let limiter = SlidingCounter::new(4, WINDOW);
+        let t0 = Instant::now();
+
+        for request in 1..=4 {
+            assert_eq!(
+                limiter.check("a", t0),
+                Decision::Allowed {
+                    remaining: 4 - request
+                }
+            );
+        }
+
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW),
+            Decision::Limited {
+                retry_after: Duration::from_nanos(1)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(15)),
+            Decision::Allowed { remaining: 1 }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(15)),
+            Decision::Allowed { remaining: 0 }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + Duration::from_secs(15)),
+            Decision::Limited {
+                retry_after: Duration::from_nanos(1)
+            }
+        );
+    }
+
+    #[test]
+    fn sliding_counter_clears_counts_after_two_idle_windows() {
+        let limiter = SlidingCounter::new(2, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 1 });
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+
+        let after_two_windows = t0 + WINDOW * 2;
+        assert_eq!(
+            limiter.check("a", after_two_windows),
+            Decision::Allowed { remaining: 1 }
+        );
+        assert_eq!(
+            limiter.check("a", after_two_windows),
+            Decision::Allowed { remaining: 0 }
+        );
+    }
+
+    #[test]
+    fn sliding_counter_limits_traffic() {
+        let limiter = SlidingCounter::new(60, Duration::from_secs(60));
+        let t0 = Instant::now();
+
+        let at_59s = t0 + Duration::from_secs(59);
+        let at_60s = t0 + Duration::from_secs(60);
+        let at_61s = t0 + Duration::from_secs(61);
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 59 });
+        for request in 1..=59 {
+            assert_eq!(
+                limiter.check("a", at_59s),
+                Decision::Allowed {
+                    remaining: 59 - request
+                },
+                "request {request} at 59s"
+            );
+        }
+
+        for request in 1..=60 {
+            assert_eq!(
+                limiter.check("a", at_60s),
+                Decision::Limited {
+                    retry_after: Duration::from_nanos(1)
+                },
+                "request {request} at 60s"
+            );
+        }
+
+        assert_eq!(
+            limiter.check("a", at_61s),
+            Decision::Allowed { remaining: 0 }
+        );
+        assert_eq!(
+            limiter.check("a", at_61s),
+            Decision::Limited {
+                retry_after: Duration::from_nanos(1)
+            }
+        );
+    }
+
+    #[test]
+    fn sliding_counter_does_not_reset_exactly_at_boundary() {
+        let limiter = SlidingCounter::new(1, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW - Duration::from_millis(1)),
+            Decision::Limited {
+                retry_after: Duration::from_millis(1) + Duration::from_nanos(1)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW),
+            Decision::Limited {
+                retry_after: Duration::from_nanos(1)
+            }
+        );
+        assert_eq!(
+            limiter.check("a", t0 + WINDOW + Duration::from_millis(1)),
+            Decision::Allowed { remaining: 0 }
+        );
+    }
+
+    #[test]
+    fn keys_are_independent_sliding_counter() {
+        let limiter = SlidingCounter::new(1, WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+        assert_eq!(limiter.check("b", t0), Decision::Allowed { remaining: 0 });
+    }
+
+    #[test]
+    fn sliding_counter_floors_fractional_remaining() {
+        let limiter = SlidingCounter::new(4, WINDOW);
+        let t0 = Instant::now();
+
+        for request in 1..=3 {
+            assert_eq!(
+                limiter.check("a", t0),
+                Decision::Allowed {
+                    remaining: 4 - request
+                }
+            );
+        }
+
+        let at_15s = t0 + Duration::from_secs(15);
+        assert_eq!(
+            limiter.check("a", at_15s),
+            Decision::Allowed { remaining: 1 }
+        );
+        assert_eq!(
+            limiter.check("a", at_15s),
+            Decision::Allowed { remaining: 0 }
+        );
+        assert_eq!(
+            limiter.check("a", at_15s),
+            Decision::Allowed { remaining: 0 }
+        );
+        assert_eq!(
+            limiter.check("a", at_15s),
+            Decision::Limited {
+                retry_after: Duration::from_secs_f64(5.0 / 3.0) + Duration::from_nanos(1)
+            }
+        );
     }
 
     #[test]
