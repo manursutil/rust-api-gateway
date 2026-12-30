@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
-    extract::connect_info::MockConnectInfo,
+    extract::ConnectInfo,
     http::{HeaderMap, Request, StatusCode, header::RETRY_AFTER},
 };
 use http_body_util::BodyExt;
@@ -20,8 +20,10 @@ fn app() -> Router {
 /// An app that allows `limit` requests per minute.
 fn app_with_limit(limit: u32) -> Router {
     let limiter = Arc::new(FixedWindow::new(limit, Duration::from_secs(60)));
-    router(Arc::new(Library::new()), limiter)
-        .layer(MockConnectInfo(SocketAddr::from(([0, 0, 0, 0], 1337))))
+    router(Arc::new(Library::new()), limiter).layer(Extension(ConnectInfo(SocketAddr::from((
+        [0, 0, 0, 0],
+        1337,
+    )))))
 }
 
 async fn send_with_headers(

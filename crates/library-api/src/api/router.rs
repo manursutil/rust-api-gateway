@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use crate::SharedStore;
+use crate::{SharedStore, api::middleware::RateLimitLayer};
 use axum::{
-    Router, middleware,
+    Router,
     routing::{get, post},
 };
 use ratelimit::RateLimiter;
 use tower_http::trace::TraceLayer;
 
-use super::{handlers::*, middleware::fixed_window_rate_limiter};
+use super::handlers::*;
 
 pub fn router(library: SharedStore, limiter: Arc<dyn RateLimiter>) -> Router {
     Router::new()
@@ -22,10 +22,7 @@ pub fn router(library: SharedStore, limiter: Arc<dyn RateLimiter>) -> Router {
         .route("/members/{id}/loans", get(get_member_loans))
         .route("/loans", post(loan_book))
         .route("/loans/{id}/return", post(return_loan))
-        .route_layer(middleware::from_fn_with_state(
-            limiter,
-            fixed_window_rate_limiter,
-        ))
+        .route_layer(RateLimitLayer::new(limiter))
         .route("/health", get(health))
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)

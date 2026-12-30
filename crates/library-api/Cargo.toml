@@ -15,7 +15,7 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 jiff-sqlx = { workspace = true }
 sqlx = { workspace = true }
+tower = { workspace = true }
 
 [dev-dependencies]
-tower = { workspace = true }
 http-body-util = { workspace = true }
