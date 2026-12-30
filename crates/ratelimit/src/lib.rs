@@ -168,6 +168,71 @@ impl RateLimiter for SlidingLog {
     }
 }
 
+// Sliding window counter rate limiter
+
+struct CounterWindow {
+    started: Instant,
+    prev_count: u32,
+    current_count: u32,
+}
+
+pub struct SlidingCounter {
+    limit: u32,
+    window: Duration,
+    windows: Mutex<HashMap<String, CounterWindow>>,
+}
+
+impl SlidingCounter {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            windows: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RateLimiter for SlidingCounter {
+    fn check(&self, key: &str, now: Instant) -> Decision {
+        let mut windows = self.windows.lock().unwrap();
+
+        let entry = windows.entry(key.to_owned()).or_insert(CounterWindow {
+            started: now,
+            prev_count: 0,
+            current_count: 0,
+        });
+
+        let elapsed = now.saturating_duration_since(entry.started);
+        if elapsed >= self.window {
+            let windows_passed = elapsed.as_nanos() / self.window.as_nanos();
+            entry.prev_count = if windows_passed == 1 {
+                entry.current_count
+            } else {
+                0
+            };
+            entry.current_count = 0;
+            entry.started += self.window * windows_passed as u32;
+        }
+
+        let elapsed = now.saturating_duration_since(entry.started);
+        let fraction = elapsed.as_secs_f64() / self.window.as_secs_f64();
+        let weighted_prev = f64::from(entry.prev_count) * (1.0 - fraction);
+        let estimated = weighted_prev + f64::from(entry.current_count);
+        let limit = f64::from(self.limit);
+
+        if estimated < limit {
+            entry.current_count += 1;
+            Decision::Allowed {
+                remaining: (limit - estimated - 1.0).max(0.0).floor() as u32,
+            }
+        } else {
+            Decision::Limited {
+                retry_after: self.window - elapsed,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
