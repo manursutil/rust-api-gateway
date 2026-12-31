@@ -1,7 +1,12 @@
 use library_api::{PgStore, api::router};
-use ratelimit::FixedWindow;
+use ratelimit::{RateLimiter, TokenBucket};
 
-use std::{env::VarError, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    env::VarError,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 // use library_api::Library;
 use tokio::signal;
@@ -20,7 +25,17 @@ async fn main() {
         .await
         .expect("failed to connect to the database");
 
-    let limiter = Arc::new(FixedWindow::new(60, Duration::from_secs(60)));
+    let limiter = Arc::new(TokenBucket::new(10, 1.0));
+    let limiter_for_cleanup = Arc::clone(&limiter);
+
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            timer.tick().await;
+            limiter_for_cleanup.clean(Instant::now());
+        }
+    });
+
     let app = router(Arc::new(store), limiter);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port()))

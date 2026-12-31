@@ -15,26 +15,6 @@ use std::{
 
 use crate::api::error::ApiError;
 
-// pub(super) async fn fixed_window_rate_limiter(
-//     State(limiter): State<Arc<dyn RateLimiter>>,
-//     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-//     request: Request,
-//     next: Next,
-// ) -> Response {
-//     let decision = limiter.check(&addr.ip().to_string(), Instant::now());
-//     match decision {
-//         Decision::Allowed { remaining: _ } => next.run(request).await,
-//         Decision::Limited { retry_after } => (
-//             [(RETRY_AFTER, get_retry_seconds(retry_after).to_string())],
-//             ApiError {
-//                 status: StatusCode::TOO_MANY_REQUESTS,
-//                 message: String::from("too many requests"),
-//             },
-//         )
-//             .into_response(),
-//     }
-// }
-
 fn get_retry_seconds(retry_after: Duration) -> u64 {
     if retry_after.as_nanos() % 1_000_000_000 == 0 {
         retry_after.as_secs()

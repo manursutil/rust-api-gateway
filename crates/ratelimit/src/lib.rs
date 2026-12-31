@@ -10,8 +10,11 @@ pub enum Decision {
     Limited { retry_after: Duration },
 }
 
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 pub trait RateLimiter: Send + Sync {
     fn check(&self, key: &str, now: Instant) -> Decision;
+    fn clean(&self, now: Instant);
 }
 
 // Fixed window rate limiter
@@ -19,6 +22,7 @@ pub trait RateLimiter: Send + Sync {
 struct Window {
     started: Instant,
     count: u32,
+    last_seen: Instant,
 }
 
 pub struct FixedWindow {
@@ -44,26 +48,38 @@ impl RateLimiter for FixedWindow {
         let entry = windows.entry(key.to_owned()).or_insert(Window {
             started: now,
             count: 0,
+            last_seen: now,
         });
 
         if now.saturating_duration_since(entry.started) >= self.window {
             *entry = Window {
                 started: now,
                 count: 0,
+                last_seen: now,
             };
         }
 
         if entry.count < self.limit {
             entry.count += 1;
+            entry.last_seen = now;
             Decision::Allowed {
                 remaining: self.limit - entry.count,
             }
         } else {
             let elapsed = now.saturating_duration_since(entry.started);
+            entry.last_seen = now;
             Decision::Limited {
                 retry_after: self.window - elapsed,
             }
         }
+    }
+
+    fn clean(&self, now: Instant) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.retain(|_, window| {
+            now.saturating_duration_since(window.last_seen) < IDLE_TIMEOUT
+                || now.saturating_duration_since(window.started) < self.window
+        });
     }
 }
 
@@ -122,14 +138,32 @@ impl RateLimiter for TokenBucket {
             }
         }
     }
+
+    fn clean(&self, now: Instant) {
+        let mut buckets = self.buckets.lock().unwrap();
+        let capacity = f64::from(self.capacity);
+        buckets.retain(|_, bucket| {
+            let idle = now.saturating_duration_since(bucket.last_refill);
+            if idle < IDLE_TIMEOUT {
+                return true;
+            }
+            let tokens = (bucket.tokens + idle.as_secs_f64() * self.refill_rate).min(capacity);
+            tokens < capacity
+        });
+    }
 }
 
 // Sliding window rate limiter
 
+struct Log {
+    entries: VecDeque<Instant>,
+    last_seen: Instant,
+}
+
 pub struct SlidingLog {
     limit: u32,
     window: Duration,
-    logs: Mutex<HashMap<String, VecDeque<Instant>>>,
+    logs: Mutex<HashMap<String, Log>>,
 }
 
 impl SlidingLog {
@@ -145,26 +179,41 @@ impl SlidingLog {
 impl RateLimiter for SlidingLog {
     fn check(&self, key: &str, now: Instant) -> Decision {
         let mut logs = self.logs.lock().unwrap();
-        let log = logs.entry(key.to_owned()).or_default();
+        let log = logs.entry(key.to_owned()).or_insert(Log {
+            entries: VecDeque::new(),
+            last_seen: now,
+        });
+        log.last_seen = now;
 
-        while let Some(&oldest) = log.front() {
+        while let Some(&oldest) = log.entries.front() {
             if now.duration_since(oldest) < self.window {
                 break;
             }
-            log.pop_front();
+            log.entries.pop_front();
         }
 
-        if log.len() < self.limit as usize {
-            log.push_back(now);
+        if log.entries.len() < self.limit as usize {
+            log.entries.push_back(now);
             Decision::Allowed {
-                remaining: self.limit - log.len() as u32,
+                remaining: self.limit - log.entries.len() as u32,
             }
         } else {
-            let retry_after = log.front().map_or(self.window, |&oldest| {
+            let retry_after = log.entries.front().map_or(self.window, |&oldest| {
                 self.window.saturating_sub(now.duration_since(oldest))
             });
             Decision::Limited { retry_after }
         }
+    }
+
+    fn clean(&self, now: Instant) {
+        let mut logs = self.logs.lock().unwrap();
+        logs.retain(|_, log| {
+            now.saturating_duration_since(log.last_seen) < IDLE_TIMEOUT
+                || log
+                    .entries
+                    .back()
+                    .is_some_and(|&newest| now.saturating_duration_since(newest) < self.window)
+        });
     }
 }
 
@@ -174,6 +223,7 @@ struct CounterWindow {
     started: Instant,
     prev_count: u32,
     current_count: u32,
+    last_seen: Instant,
 }
 
 pub struct SlidingCounter {
@@ -204,6 +254,7 @@ impl RateLimiter for SlidingCounter {
             started: now,
             prev_count: 0,
             current_count: 0,
+            last_seen: now,
         });
 
         let elapsed = now.saturating_duration_since(entry.started);
@@ -216,6 +267,7 @@ impl RateLimiter for SlidingCounter {
             };
             entry.current_count = 0;
             entry.started += self.window * windows_passed as u32;
+            entry.last_seen = now;
         }
 
         let elapsed = now.saturating_duration_since(entry.started);
@@ -226,6 +278,7 @@ impl RateLimiter for SlidingCounter {
 
         if estimated < limit {
             entry.current_count += 1;
+            entry.last_seen = now;
             Decision::Allowed {
                 remaining: (limit - estimated - 1.0).max(0.0).floor() as u32,
             }
@@ -237,10 +290,20 @@ impl RateLimiter for SlidingCounter {
                     1.0 - f64::from(self.limit - entry.current_count) / f64::from(entry.prev_count);
                 self.window.mul_f64(fraction) - elapsed
             };
+            entry.last_seen = now;
             Decision::Limited {
                 retry_after: retry_after + Duration::from_nanos(1),
             }
         }
+    }
+
+    fn clean(&self, now: Instant) {
+        let mut windows = self.windows.lock().unwrap();
+        let state_lifetime = self.window.saturating_mul(2);
+        windows.retain(|_, window| {
+            now.saturating_duration_since(window.last_seen) < IDLE_TIMEOUT
+                || now.saturating_duration_since(window.started) < state_lifetime
+        });
     }
 }
 
@@ -628,5 +691,92 @@ mod tests {
     #[should_panic]
     fn dont_allow_zero_or_below_refill_rate() {
         let _ = TokenBucket::new(1, 0.0);
+    }
+
+    #[test]
+    fn fixed_window_cleanup_keeps_active_window() {
+        let limiter = FixedWindow::new(1, Duration::from_secs(30 * 60));
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+
+        let after_idle = t0 + IDLE_TIMEOUT + Duration::from_secs(1);
+        limiter.clean(after_idle);
+        assert!(limiter.windows.lock().unwrap().contains_key("a"));
+        assert!(matches!(
+            limiter.check("a", after_idle),
+            Decision::Limited { .. }
+        ));
+
+        limiter.clean(t0 + Duration::from_secs(30 * 60));
+        assert!(limiter.windows.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn token_bucket_cleanup_keeps_unrefilled_bucket() {
+        let limiter = TokenBucket::new(10, 1.0 / 120.0);
+        let t0 = Instant::now();
+
+        for _ in 0..10 {
+            assert!(matches!(limiter.check("a", t0), Decision::Allowed { .. }));
+        }
+
+        let after_idle = t0 + IDLE_TIMEOUT + Duration::from_secs(60);
+        limiter.clean(after_idle);
+        assert!(limiter.buckets.lock().unwrap().contains_key("a"));
+
+        assert_eq!(
+            limiter.check("a", after_idle),
+            Decision::Allowed { remaining: 4 }
+        );
+
+        limiter.clean(t0 + Duration::from_secs(22 * 60));
+        assert!(limiter.buckets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sliding_log_cleanup_keeps_unexpired_entries() {
+        let limiter = SlidingLog::new(1, Duration::from_secs(30 * 60));
+        let t0 = Instant::now();
+
+        assert_eq!(limiter.check("a", t0), Decision::Allowed { remaining: 0 });
+
+        let after_idle = t0 + IDLE_TIMEOUT + Duration::from_secs(1);
+        limiter.clean(after_idle);
+        assert!(limiter.logs.lock().unwrap().contains_key("a"));
+        assert!(matches!(
+            limiter.check("a", after_idle),
+            Decision::Limited { .. }
+        ));
+
+        limiter.clean(t0 + Duration::from_secs(30 * 60));
+        assert!(limiter.logs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sliding_counter_cleanup_keeps_weighted_previous_window() {
+        let limiter = SlidingCounter::new(4, Duration::from_secs(6 * 60));
+        let t0 = Instant::now();
+
+        for request in 1..=4 {
+            assert_eq!(
+                limiter.check("a", t0),
+                Decision::Allowed {
+                    remaining: 4 - request
+                }
+            );
+        }
+
+        let after_idle = t0 + IDLE_TIMEOUT + Duration::from_secs(60);
+        limiter.clean(after_idle);
+        assert!(limiter.windows.lock().unwrap().contains_key("a"));
+
+        assert_eq!(
+            limiter.check("a", after_idle),
+            Decision::Allowed { remaining: 2 }
+        );
+
+        limiter.clean(t0 + Duration::from_secs(21 * 60));
+        assert!(limiter.windows.lock().unwrap().is_empty());
     }
 }
