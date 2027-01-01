@@ -44,7 +44,7 @@ fi
 
 cargo build || exit 1
 
-cargo run > server.log 2>&1 &
+cargo run -p library-api --bin library-api > server.log 2>&1 &
 server_pid=$!
 
 trap 'kill "$server_pid" 2>/dev/null' EXIT
