@@ -1,0 +1,10 @@
+[package]
+name = "test-backend"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rand = "0.10"
+axum = { workspace = true }
+tokio = { workspace = true }
